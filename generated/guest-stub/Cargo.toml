@@ -1,0 +1,10 @@
+[package]
+name = "guest-stub"
+description = "Hand-written stand-in for generated/guest-index, linked until xrecomp has run, so the runtime builds and tests with no game present."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+abi.workspace = true
