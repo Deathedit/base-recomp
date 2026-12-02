@@ -2,9 +2,9 @@
 # mxvsatvalive's shell.nix.
 #
 #   nix-shell
-#   cargo run --release -p itc-tools --bin itc-dump -- game/default.xex
-#   cargo run --release -p itc-recomp -- config/itc.toml    # writes generated/
-#   cargo run --release -p itc-runtime -- game              # the game
+#   cargo run --release --bin recomp-init -- game          # config/game.toml
+#   cargo run --release --bin xrecomp -- config/game.toml  # writes generated/
+#   cargo run --release --bin xrun -- game                 # the game
 #
 # Rust comes from rustup (rust-toolchain.toml pins the version, ~/.rustup holds
 # it). Clang is the linker driver with lld (.cargo/config.toml). SDL3 and ash
@@ -44,7 +44,7 @@ let
   ];
 in
 (pkgs.mkShell.override { stdenv = llvm.stdenv; }) {
-  name = "itc-recomp";
+  name = "base-recomp";
 
   nativeBuildInputs = with pkgs; [
     rustup
@@ -68,6 +68,6 @@ in
     export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibraries}:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export VK_LAYER_PATH="${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d"
     unset SOURCE_DATE_EPOCH
-    echo "itc-recomp: $(rustc --version 2>/dev/null), $(clang --version | head -1)"
+    echo "recomp: $(rustc --version 2>/dev/null), $(clang --version | head -1)"
   '';
 }

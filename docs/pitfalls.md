@@ -1,0 +1,216 @@
+# Pitfalls
+
+Lessons from the first title, written to apply to any game. Each entry gives the symptom, the
+cause and where to look. "Seen in one title" means it happened once. Check whether your game does the
+same before assuming it does. Add new generic lessons here; title-specific details go in `notes.md`.
+
+## Recompiler and ABI
+
+### setjmp/longjmp are done by unwinding
+- **Symptom:** a crash or abort at the first `longjmp`, or code after a `setjmp` running twice with
+  stale registers.
+- **Cause:** Rust has no setjmp. `longjmp` becomes `abi::guest_longjmp`, which unwinds with a
+  `LongJmp` payload. Each function with a setjmp site runs its body in `catch_unwind` and restores
+  the context it saved. This needs `panic = "unwind"` in every profile and `extern "C-unwind"` on
+  every guest function. `panic = "abort"` or a plain `extern "C"` breaks it.
+- **Where:** `[setjmp]` in `config/game.toml` (found by pattern: `mfcr r4; stfd f14,0(r3)`),
+  `crates/abi/src/sj.rs`, the recompiler's setjmp sites in the report, `docs/plans/abi.md`.
+
+### Data inside code pages
+- **Symptom:** the analysis creates a bogus function, or gap discovery decodes garbage.
+- **Cause:** a literal (seen in one title: a pointer right after a `blr`) inside `.text`.
+- **Where:** `invalid_instructions` in `config/game.toml`. Check that "non-zero words outside
+  functions" is 0 in the report.
+
+### Save/restore helpers must match
+- **Symptom:** recomp-init or xrecomp stops with a helper mismatch, or registers are corrupted
+  after calls.
+- **Cause:** `__savegprlr_N`/`__restgprlr_N`/fpr/vmx helpers are found by pattern and inlined at
+  every call. A missing or misidentified helper breaks every caller.
+- **Where:** `[helpers]` in `config/game.toml`, the analysis output.
+
+### DAZ/FTZ on every guest thread
+- **Symptom:** tiny float differences, slow paths in denormal-heavy code (physics, audio), or
+  results that differ between threads.
+- **Cause:** the 360's FPU flushes denormals (as the guest code expects). The runtime sets
+  MXCSR DAZ|FTZ per guest thread. Every host thread that runs guest code needs it too: interrupt
+  threads (vblank, CP), the audio callback thread and any new helper threads. VMX: VSCR NJ isn't
+  modelled.
+- **Where:** `kernel/thread.rs` (thread start, `spawn_host_guest`), `docs/plans/abi.md`.
+
+### Timebase rate
+- **Symptom:** the game runs too fast or too slow, or timeouts fire wrong.
+- **Cause:** `mftb` and `KeQueryPerformanceFrequency` must agree (49.875 MHz).
+- **Where:** `crates/abi` (mftb helper), `kernel/` time imports.
+
+## Kernel and XAM
+
+### NtSuspendThread on the calling thread
+- **Symptom:** a thread spins, and the log shows NtSuspendThread thousands of times.
+- **Cause:** a thread suspends itself and expects to block until another thread resumes it. Logging
+  and returning makes it a busy loop.
+- **Where:** `kernel/thread.rs`: self-suspend must block until NtResumeThread.
+
+### Processor number must follow affinity
+- **Symptom:** the audio callback (or another worker pool) hangs and never returns.
+- **Cause:** seen in one title: XAudio wakes one worker per hardware thread and they meet at a spin
+  barrier indexed by the processor number at PCR+0x10C. If that number isn't the thread's affinity
+  (ExCreateThread flags >> 24, KeSetAffinityThread), two workers share a slot and the barrier never
+  completes. Interrupt callbacks must also write their cpu number to PCR+0x10C first.
+- **Where:** `kernel/thread.rs` (`set_affinity`), `apu/`.
+
+### Free disk space truncated to 32 bits
+- **Symptom:** "Not enough storage room" with plenty of space reported, so saving fails.
+- **Cause:** seen in one title: the game kept only the low 32 bits of the device's u64 free-bytes
+  value (`rlwinm r3,r3,0,0,31`). 8 GiB = 0x2_0000_0000 truncates to 0.
+- **Where:** `xam.rs`, XamContentGetDeviceData / device data. Report sizes below 4 GiB (e.g. 3.75 GiB
+  total, 3.5 GiB free).
+
+### Content package names are checked
+- **Symptom:** the game enumerates and opens a save package but says no data was found. Hand-made
+  test saves are ignored.
+- **Cause:** seen in one title: after the scan the game only reads a package whose file name
+  (XCONTENT_DATA +0x108) equals one fixed string (e.g. `SystemData.bin`). Others are skipped.
+- **Where:** `xam.rs` (packages are folders `<user>/content/<type:08X>/<name>/`). Let the game
+  create its own save once, then copy that user dir for load tests.
+
+### XamShowDeviceSelectorUI arguments
+- **Symptom:** the save flow stalls after "select device", or memory near the XOVERLAPPED is
+  corrupted.
+- **Cause:** a wrong argument layout (seen: the device id written into the overlapped). The layout is
+  user, content type, flags, u64 bytes, device-id pointer, overlapped.
+- **Where:** `xam.rs`. Log r3–r10 of the first call and check against Xenia's xam sources.
+
+### Achievements are unlocked through XMsgStartIORequest
+- **Symptom:** no achievement ever unlocks, and there's no XamUserWriteAchievements import.
+- **Cause:** XAPILIB's XUserWriteAchievements sends XGI message **0xB0025** via
+  `XMsgStartIORequest(0xFB, 0xB0025, {count, XUSER_ACHIEVEMENT*})`, entries `{user u32, id u32}`.
+- **Where:** `xam.rs` message handler → `overlay::unlock_achievement`. The achievement list comes from
+  the XDBF resource named after the title id. String tables are namespace 3, not 5 as some docs say.
+
+### Critical sections inlined by the XDK
+- **Symptom:** hangs in RtlEnterCriticalSection.
+- **Cause:** the uncontended path may be inlined in game code (an interlocked increment of
+  LockCount at +0x10). The runtime must use XAPI's big-endian layout (LockCount +0x10 = -1 when free,
+  RecursionCount +0x14, OwningThread +0x18).
+- **Where:** `kernel/sync.rs`.
+
+### Test buffers smaller than the guest struct
+- **Symptom:** a runtime test fails about one run in many, with corruption in an unrelated test's
+  allocation.
+- **Cause:** a test passed a 32-byte buffer to XGetVideoMode, but XVIDEO_MODE is 0x30 bytes. The
+  import wrote 16 bytes into a neighbouring allocation.
+- **Where:** tests that allocate guest buffers. Size them from the struct, and confirm the culprit
+  with a gdb hardware watchpoint (`docs/workflow.md`). Run a suspect test 100+ times in a loop.
+
+## Timing
+
+### Loads finish faster than on the console
+- **Symptom:** after a transition (seen: after a race) the screen stays black at full frame rate.
+  The game draws only clears, and there's no file activity.
+- **Cause:** seen in one title: the next screen's open command was posted once, the moment all
+  screens finished loading. On disc that takes seconds, longer than the 60-frame fade-in. From SSD
+  it took ~0.45 s, the receiving screen was still in its fade-in state (which ignores the command),
+  and the command was lost.
+- **Where:** find the state machine with `RECOMP_WATCH`/`RECOMP_PEEK`/`RECOMP_SAMPLE`.
+  `RECOMP_DISC_MBPS=12` makes disc reads console-speed to confirm a timing race (it also hides it,
+  but slows every load). Fix it **narrowly** in `crates/runtime/src/game/`: e.g. hold the trigger
+  until the fade is over, behind `RECOMP_NO_GAME_FIXES`. Don't throttle globally. A wrapper on a
+  function-table slot only catches indirect calls. If a direct `bl` to it exists or appears later,
+  use a recompiler hook (`config/hooks.toml`).
+
+## GPU
+
+### Clears are draws
+- **Symptom:** frames are presented (XE_SWAP at a steady rate) but stay black.
+- **Cause:** D3D9 on the 360 clears EDRAM with a rectangle-list draw, not resolve-with-clear.
+  Nothing shows until the draw path (shaders + renderer) works. That's expected at milestone I4.
+- **Where:** `gpu/cp.rs`, `docs/plans/gpu.md`.
+
+### Shader containers have unpatched vertex fetches
+- **Symptom:** shaders translated from the game files' containers show vertex format 0, stride 0.
+- **Cause:** D3D patches vfetch fields from the vertex declaration at bind time.
+- **Where:** use microcode captured from IM_LOAD (`RECOMP_DUMP_SHADERS`) for real formats. The
+  container corpus is for coverage only.
+
+### Window-offset (predicated tiling) resolves must move the destination too
+- **Symptom:** a horizontal band of the screen is black or duplicated (seen: rows 256–512 black,
+  the bottom band repeating the top of the scene). Only scenes that render in tiles are affected.
+- **Cause:** with predicated tiling the game renders a target in bands and resolves each with a
+  window offset (0, −256·n). D3D also moves RB_COPY_DEST_BASE to the band's first row and shortens
+  the height. Applying the offset to the source only puts each band at the wrong rows.
+- **Where:** `gpu/resolve.rs`: the offset moves the rectangle, and that one rectangle is both the
+  EDRAM source and the destination texels. Trace with `RECOMP_DUMP_RESOLVES` (band bases and heights)
+  and `RECOMP_TRACE_PREDICATION`.
+
+### 16-bit fixed resolves are unorm when sampled
+- **Symptom:** washed-out, low-contrast image with a coloured floor (seen: a reddish haze over a
+  whole race), with the post-processing chain losing brightness at each pass.
+- **Cause:** k_16_16 / k_16_16_16_16 resolve destinations were packed snorm (x·32767) and sampled
+  unorm (/65535), halving each round trip. The game resolves its HDR scene there with exp bias −3
+  and multiplies by 8 when sampling, so it expects the identity.
+- **Where:** `gpu/resolve.rs` + the resolve compute shader: pack these as unorm, like 8_8_8_8.
+  Follow the chain with `RECOMP_DUMP_RESOLVES` and check the pass constants.
+
+### Depth pre-pass and colour pass must use the same viewport
+- **Symptom:** surfaces (seen: the road beside the car) flicker to black in single frames, with
+  sharp triangle edges, in the same frames every run. MSAA, EDRAM and resolve switches don't change it.
+- **Cause:** a depth-only pre-pass and the colour pass (depth func GEQUAL/EQUAL) computed the Vulkan
+  viewport and NDC transform from different render-target sizes (depth target vs colour target).
+  The pixel → NDC → pixel round trip rounded differently, depths differed by an ulp, and whole
+  triangles failed the depth test against their own pre-pass.
+- **Where:** `gpu/vk/mod.rs`: one viewport size for every draw (8192x8192, a power of two so the
+  NDC scale is exact); the scissor clamps to the real target. To find it, force the failing draw's
+  depth test to ALWAYS. If the bad frames go away, it's a depth mismatch.
+
+### EDRAM formats alias
+- **Symptom:** a resolve "as 16_16_16_16" or a gamma view reads stale data.
+- **Cause:** 8_8_8_8_GAMMA, 2_10_10_10_AS_10_10_10_10 and 2_10_10_10_FLOAT_AS_16_16_16_16 share
+  their base format's EDRAM bits. Key render targets by storage format.
+- **Where:** `gpu/vk/mod.rs`, `docs/plans/gpu-renderer.md`.
+
+### 24-bit unorm conversions in f32 are off by one
+- **Symptom:** depth that should round-trip doesn't (EDRAM transfers, depth resolves).
+- **Cause:** `u32(d × 16777215 + 0.5)` is wrong for a quarter of the 2^24 values because of f32
+  rounding.
+- **Where:** use the exact `to_unorm24`/`from_unorm24` helpers (exhaustively tested).
+
+### GPU fences and resolves kill the frame rate
+- **Symptom:** a 3D scene runs at a few fps, with hundreds of submits and waits per frame.
+- **Cause:** D3D fences treated as submit + CPU wait. Compute resolves writing host memory across
+  PCIe (~170 ms a frame).
+- **Where:** `docs/plans/gpu-renderer.md`, "Batches and fences" and "Shadow": fences as
+  `vkCmdUpdateBuffer`, timeline semaphores, device-local shadow, GPU untile.
+
+### Two Vulkan devices created at once
+- **Symptom:** a segfault inside the driver at startup.
+- **Cause:** the window's and the renderer's devices were created concurrently.
+- **Where:** `gpu::VULKAN_INIT` serialises them.
+
+### naga and texture/sampler bindings
+- **Symptom:** naga rejects host WGSL.
+- **Cause:** a texture and a sampler can't share a binding in WGSL.
+- **Where:** host shaders declare samplers at 128+s and remap them with `spv::Options::binding_map`.
+  xenos merges translated ones in a SPIR-V post-pass.
+
+## Audio
+
+### XMA hardware registers are trapped
+- **Symptom:** music and sounds are silent with no XMA* imports besides Create/ReleaseContext, or
+  audio drops when register writes come back to back.
+- **Cause:** the game's audio HAL drives the XMA block directly. It writes one bit per context to
+  the kick (0x650+), lock (0x690+) and clear (0x6A0+) registers and polls 0x606. The runtime keeps the
+  register page (guest 0x7FEA1000) PROT_NONE. The SIGSEGV handler opens it and sets the trap flag, the
+  instruction runs once, and the SIGTRAP handler turns the writes into commands and closes the page.
+  This is Linux x86-64 only. `RECOMP_XMA_POLL=1` polls instead (slower, can miss writes).
+- **Where:** `apu/xma.rs`. Under gdb, use `RECOMP_XMA_POLL=1`.
+
+## Input and overlay
+
+### Back+Start needs a held press
+- **Symptom:** "Back+Start doesn't open the overlay" while F1 works.
+- **Cause:** the combo must be held 0.5 s (so normal in-game use of the buttons doesn't toggle it).
+  Taps of 130–230 ms are ignored by design. Separately, OS key repeat on a held F1 toggled the panel
+  at each repeat (now swallowed).
+- **Where:** `overlay/mod.rs`. Ask for a run with `RECOMP_LOG_PAD=1`: it logs the pad mapping,
+  every button change and "released before 500 ms".

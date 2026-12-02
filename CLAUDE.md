@@ -1,0 +1,44 @@
+# Agent rules
+
+An all-Rust static recompilation skeleton for Xbox 360 games: XEX loader, PowerPC → Rust
+recompiler (`xrecomp`), native runtime (`xrun`: kernel/XAM, threads, Vulkan GPU, XMA audio, SDL3
+input, saves, overlay). The game is in `game/` (never committed).
+
+## First
+- If `docs/project.md` is missing or still has `TODO` fields, run `/start-recomp` before any other
+  work.
+- Read `docs/project.md` (game, milestone, commit identity, work split), `docs/roadmap.md`, the
+  end of `docs/notes.md`, and the plan in `docs/plans/` for the area you'll touch.
+  `docs/pitfalls.md` lists known traps; `docs/workflow.md` covers how to run, test and debug.
+
+## Hard rules
+- **All Rust.** Never use XenonRecomp, XenosRecomp, plume or any other C++ toolkit, and never
+  link to or run them. You may read them as reference and port their logic.
+- **Cargo only through nix-shell**, always with a job cap:
+  `nix-shell --run 'cargo build --release -j 8 --bin xrun'`. There's no compiler outside the shell.
+  Use `-j` 8 or less unless `docs/project.md` says otherwise. Two parallel agents means two builds.
+- **Never commit** `game/`, `private/`, `user/`, `build/` or anything under `generated/` except
+  `generated/guest-stub/`. No game data, keys or dumps go in the repository.
+- **Git identity** comes from `docs/project.md` (`git -c user.name=... -c user.email=... commit`).
+  **Never push** unless `docs/project.md` or the user says so.
+- **The ABI contract** (`docs/plans/abi.md`) is frozen. Only the coordinator changes it. Helper
+  functions may be added in `crates/abi`.
+- **Parallelism:** at most the number of subagents `docs/project.md` allows, each in its own
+  stream with the file ownership listed there. Don't edit files another stream owns. Ask the
+  coordinator instead.
+
+## Working
+- Adding recompiler hooks (`config/hooks.toml`) and regenerating `generated/` is fine whenever it
+  makes testing faster.
+- In a worktree whose `generated/` entries are symlinks to main's, **delete those symlinks before
+  regenerating**, or `xrecomp` writes into main's copy.
+- Verify with real runs (`--headless --seconds N --log-dir build/<run>`), frame dumps
+  (`RECOMP_DUMP_FRAMES`) and logs, not only unit tests. Look at the frames.
+- Record every finding in `docs/notes.md`: guest addresses, register values, sizes, frame numbers,
+  fps, before/after numbers. A note without numbers is not a finding. Bugs seen in play go under
+  "Bugs found while playing" (symptom, cause, fix, test).
+- Fix root causes in the runtime. A title-specific workaround goes in the runtime's game-fixes
+  module, can be turned off with `RECOMP_NO_GAME_FIXES=1`, and is written up in the notes.
+  Don't throttle globally to hide a race.
+- Tests that need the game read `RECOMP_XEX` (path to a real `default.xex`) and skip when it's unset.
+- Keep `docs/roadmap.md` and the plan docs up to date when a milestone lands or a design changes.
