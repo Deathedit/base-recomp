@@ -1,0 +1,66 @@
+# config/game.toml: TEMPLATE (run recomp-init <game_dir or file.iso> to fill it in).
+# The per-game configuration, read by xrecomp, xrun and the tools. Paths are
+# relative to the repository root.
+
+# The XEX the recompiler reads (xrecomp --xex overrides it).
+xex = "game/default.xex"
+# Where the generated crates go.
+out = "generated"
+# Instructions per address-contiguous shard crate, and the size above which
+# a function goes to its own crate, guest-big (huge functions compile slowly).
+shard_insns = 30000
+big_function_insns = 4000
+# Profiles of the guest crates (written to the root Cargo.toml by xrecomp).
+# dev_opt_level = 1
+# release_opt_level = 2
+# big_opt_level = 1
+# codegen_units = 4
+
+# Data inside the code pages that must never be decoded (a pointer or table
+# after a blr): [{ start = 0x8XXXXXXX, end = 0x8XXXXXXX }]. generated/report.txt
+# (invalid words, label checker failures, uncovered runs) points at them.
+invalid_instructions = []
+
+# Function extents overriding .pdata and the analysis: [{ address, size }].
+functions = []
+
+# Jump tables the analysis misses or gets wrong:
+# [{ bctr = 0x8XXXXXXX, targets = [0x8XXXXXXX, ...] }].
+switch_overrides = []
+
+[title]
+name = ""  # TODO: the game's name (window title, overlay)
+title_id = ""  # TODO: 8 hex digits, from the XEX's execution info
+# The XEX inside the game directory that the runtime loads.
+xex = "default.xex"
+# The runtime binary's name (the Cargo binary is xrun).
+runtime_binary = "xrun"
+# The frame rate the overlay's stats measure against (30 when unset).
+# target_fps = 30
+
+[video]
+# The display mode reported to the game (VdQueryVideoMode, XGetVideoMode) and
+# the window's default size. RECOMP_VIDEO_MODE=WxH overrides it.
+width = 1280
+height = 720
+
+# MSVC's register save/restore helpers (__savegprlr_14 ...), found by byte
+# pattern on every xrecomp run and checked against these (a mismatch is an
+# error). Calls to them are inlined. Leave a line commented out when the
+# game has no such helper.
+[helpers]
+# savegprlr_14 = 0x8XXXXXXX  # TODO
+# restgprlr_14 = 0x8XXXXXXX  # TODO
+# savefpr_14 = 0x8XXXXXXX  # TODO
+# restfpr_14 = 0x8XXXXXXX  # TODO
+# savevmx_14 = 0x8XXXXXXX  # TODO
+# savevmx_64 = 0x8XXXXXXX  # TODO
+# restvmx_14 = 0x8XXXXXXX  # TODO
+# restvmx_64 = 0x8XXXXXXX  # TODO
+
+# setjmp (mfcr r4; stfd f14,0(r3)) and longjmp (ld r1,0x90(r7) ... mtcrf 0xFF,r4):
+# each setjmp call site gets a catch_unwind frame; longjmp becomes
+# abi::guest_longjmp. Leave them commented out if the game has none.
+[setjmp]
+# setjmp = 0x8XXXXXXX  # TODO
+# longjmp = 0x8XXXXXXX  # TODO

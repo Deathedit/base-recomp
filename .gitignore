@@ -1,0 +1,14 @@
+# Game data and local output: never committed.
+/game/
+/private/
+/user/
+/build/
+/target/
+# The recompiler's output, except the committed stand-in the runtime links
+# before xrecomp has run (see crates/recomp/README.md).
+/generated/*
+!/generated/guest-stub/
+*.log
+# Claude Code: only the shared slash commands are committed.
+/.claude/*
+!/.claude/commands/

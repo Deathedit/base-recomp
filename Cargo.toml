@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "generated/guest-*"]
+default-members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# BEGIN xrecomp guest link (rewritten by xrecomp; see crates/recomp/README.md)
+guest = { package = "guest-stub", path = "generated/guest-stub" }
+# END xrecomp guest link
+abi = { path = "crates/abi" }
+xex = { path = "crates/xex" }
+ppc = { path = "crates/ppc" }
+analyse = { path = "crates/analyse" }
+xenos = { path = "crates/xenos" }
+xma = { path = "crates/xma" }
+aes = "0.8"
+anyhow = "1"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+# Shader translation (crates/xenos): WGSL in, validation, SPIR-V out.
+naga = { version = "=30.0.2", features = ["wgsl-in", "spv-out"] }
+
+# Generated guest code: typically 0.5-2M instructions in shard crates. Opt-level 0 is
+# unusable (a stack slot per temporary in huge functions), so the guest is
+# always optimised; the runtime stays debuggable in dev.
+[profile.dev]
+opt-level = 0
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+panic = "unwind"
+debug = "line-tables-only"
+# BEGIN xrecomp guest profiles (generated: one section per guest crate)
+# END xrecomp guest profiles

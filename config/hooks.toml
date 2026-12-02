@@ -1,0 +1,10 @@
+# Guest functions the runtime overrides: hooks = [0x8XXXXXXX, ...].
+#
+# For each address the recompiler emits the original as `orig_sub_XXXXXXXX`,
+# and the runtime must define `sub_XXXXXXXX` (#[unsafe(no_mangle)] pub unsafe
+# extern "C-unwind" fn sub_XXXXXXXX(ctx: &mut PpcContext)), which can call the
+# original. Re-run xrecomp after changing this file. See
+# crates/runtime/src/game/mod.rs for when to use a hook instead of a
+# function-table slot swap.
+hooks = [
+]
