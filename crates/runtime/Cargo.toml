@@ -1,0 +1,39 @@
+[package]
+name = "recomp-runtime"
+description = "The host runtime for recompiled Xbox 360 games: kernel, XAM, GPU (Vulkan), audio, input, window, overlay."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "xrun"
+path = "src/main.rs"
+
+[lib]
+name = "recomp_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+abi.workspace = true
+xex.workspace = true
+xenos.workspace = true
+xma.workspace = true
+naga = { version = "30", features = ["wgsl-in", "spv-out"] }
+anyhow.workspace = true
+guest.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "registry"] }
+sdl3 = { version = "0.17", features = ["ash"] }
+ash = { version = "0.38", features = ["loaded"] }
+# The overlay (src/overlay): glyph rasterising, achievement icons, settings.
+ab_glyph = "0.2"
+png = "0.17"
+serde.workspace = true
+toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_Security", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
