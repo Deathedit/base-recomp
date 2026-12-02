@@ -1,0 +1,25 @@
+[package]
+name = "recomp-tools"
+description = "Command-line tools: xdump (XEX info and image.bin) and recomp-init (sets up a new game: ISO extraction, XEX survey, config/game.toml)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+xex.workspace = true
+ppc.workspace = true
+analyse.workspace = true
+iso = { package = "recomp-iso", path = "../iso" }
+anyhow.workspace = true
+
+[[bin]]
+name = "xdump"
+path = "src/bin/xdump.rs"
+
+[[bin]]
+name = "recomp-init"
+path = "src/bin/recomp-init.rs"
+
+[dev-dependencies]
+toml.workspace = true

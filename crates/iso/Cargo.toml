@@ -1,0 +1,17 @@
+[package]
+name = "recomp-iso"
+description = "Xbox 360 disc image (XDVDFS / GDFX) reader and extractor: iso-extract."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "iso"
+
+[[bin]]
+name = "iso-extract"
+path = "src/bin/iso-extract.rs"
+
+[dependencies]
+anyhow.workspace = true
