@@ -17,6 +17,16 @@ only update some fields.
 Argument (optional): `$ARGUMENTS`, a game folder or an ISO path. If it's given, skip the question
 in step 1.
 
+## 0. Own repository
+This project must not push to base-recomp. Check git first:
+- If there is no `.git`, offer `git init -b main` plus a first commit ("Start from base-recomp").
+- If `.git` is still base-recomp's (a remote URL containing `base-recomp`, or the root commit is
+  base-recomp's, `e66fa090673a148a8d68fe183693dcc0dee81d6c`, check with `git rev-list --max-parents=0 HEAD`), explain that the folder
+  still carries base-recomp's history and remote. Offer to detach it: `rm -rf .git`, then
+  `git init -b main`, `git add -A` and a first commit. **Ask before deleting `.git`**, and show
+  `git status` first if there are uncommitted changes.
+- Otherwise (already its own repository), carry on.
+
 ## 1. Game source
 Ask: is the game a **folder** (already extracted, with `default.xex`) or an **ISO**? Get the path.
 

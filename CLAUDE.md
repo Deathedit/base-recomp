@@ -21,6 +21,8 @@ input, saves, overlay). The game is in `game/` (never committed).
   `generated/guest-stub/`. No game data, keys or dumps go in the repository.
 - **Git identity** comes from `docs/project.md` (`git -c user.name=... -c user.email=... commit`).
   **Never push** unless `docs/project.md` or the user says so.
+  Never push to base-recomp: a project cloned from it must have its own fresh `.git`
+  (`/start-recomp` step 0 checks this).
 - **The ABI contract** (`docs/plans/abi.md`) is frozen. Only the coordinator changes it. Helper
   functions may be added in `crates/abi`.
 - **Parallelism:** at most the number of subagents `docs/project.md` allows, each in its own

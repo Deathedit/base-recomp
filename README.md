@@ -29,6 +29,13 @@ earlier title never used. The docs here are written so a Claude Code agent can d
 
 ## Quick start
 ```sh
+# 0. Copy the skeleton into a folder named for your project, and cut it loose from base-recomp's
+#    history, so nothing is ever pushed back to base-recomp
+git clone <base-recomp URL or path> my-game-recomp
+cd my-game-recomp
+rm -rf .git
+git init -b main && git add -A && git commit -m "Start from base-recomp"
+
 # 1. Put the game in game/: a folder with default.xex, or an ISO
 cp -r /path/to/game_folder game/                   # or: ln -s /path/to/game_folder game
 nix-shell --run 'cargo run --release -j 8 --bin iso-extract -- my.iso game/'   # for an ISO
