@@ -31,7 +31,7 @@ earlier title never used. The docs here are written so a Claude Code agent can d
 ```sh
 # 0. Copy the skeleton into a folder named for your project, and cut it loose from base-recomp's
 #    history, so nothing is ever pushed back to base-recomp
-git clone <base-recomp URL or path> my-game-recomp
+git clone https://github.com/Deathedit/base-recomp my-game-recomp
 cd my-game-recomp
 rm -rf .git
 git init -b main && git add -A && git commit -m "Start from base-recomp"
