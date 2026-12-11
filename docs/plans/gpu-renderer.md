@@ -1,5 +1,10 @@
 # The renderer: `crates/runtime/src/gpu/`
 
+> **Route:** the D3D mirror (`d3d-mirror.md`) is the default. This renderer still draws everything
+> (from PM4) until the mirror's step 6. With the mirror on, the EDRAM overlap/transfer machinery,
+> CPU resolve copies and CPU swap untiling below are the **fallback** (`RECOMP_D3D_MIRROR=0`), not
+> where a new title should spend its time.
+
 The host half of the draw path (contract: `gpu.md`, shader API: `crates/xenos/src/lib.rs`). The command
 processor (`cp.rs`) captures shaders and decodes draws, then hands every draw and resolve to a
 `Backend`, the Vulkan renderer (`vk/`). Without a renderer (tests, `RECOMP_NO_RENDERER`, no Vulkan),

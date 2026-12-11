@@ -18,10 +18,13 @@ Date set up: TODO
 - Helpers found: TODO (savegprlr/restgprlr, savefpr/restfpr, savevmx/restvmx, setjmp/longjmp)
 - Size: TODO (code bytes, `.pdata` functions, instructions)
 - Notable: TODO (embedded sections, extra modules, C++ EH, shader containers ...)
+- Static libraries: TODO (D3D9 version above all)
 
 ## Goals
 - First milestone: TODO (first frame / menus / in-game / playable)
 - Target platforms: TODO (Linux / Windows)
+- Graphics route: D3D mirror (default, `docs/plans/d3d-mirror.md`); XDK for matching: TODO (yes, kept in
+  `private/` / no, anchors)
 
 ## Git
 - Commit name: TODO

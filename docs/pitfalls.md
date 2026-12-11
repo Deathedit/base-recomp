@@ -182,6 +182,21 @@ same before assuming it does. Add new generic lessons here; title-specific detai
 - **Where:** `docs/plans/gpu-renderer.md`, "Batches and fences" and "Shadow": fences as
   `vkCmdUpdateBuffer`, timeline semaphores, device-local shadow, GPU untile.
 
+### A wait for the GPU read pointer froze for a second at a time
+- **Symptom:** the story froze for exactly 1 s, 28 times in a run; the attract mode never did.
+- **Cause:** a short BlockUntilIdle (D3D mirror) waited for the CP's read position to *equal* the
+  write position it saw. Another thread's commands followed in the same batch, the position jumped
+  past, and the wait ran into its 1 s timeout.
+- **Where:** `docs/plans/d3d-mirror.md`, "What the short idle relies on": a monotonic consumed
+  counter compared "at or past", with a unit test. Test the story path, not only attract modes.
+
+### D3D setters are inlined into the game
+- **Symptom:** hooks on D3D `Set*` functions miss state changes.
+- **Cause:** the XDK's headers inline many setters, which write the device's shadow state and
+  dirty flags directly from game code.
+- **Where:** `docs/plans/d3d-mirror.md`: read device state where it's used (the draw), not from
+  setter calls.
+
 ### Two Vulkan devices created at once
 - **Symptom:** a segfault inside the driver at startup.
 - **Cause:** the window's and the renderer's devices were created concurrently.

@@ -32,6 +32,10 @@ input, saves, overlay). The game is in `game/` (never committed).
 ## Working
 - Adding recompiler hooks (`config/hooks.toml`) and regenerating `generated/` is fine whenever it
   makes testing faster.
+- **Graphics: the D3D mirror is the default route** (`docs/plans/d3d-mirror.md`). Hook the game's
+  D3D and act on what it means (surfaces, resolves, swap, idle) instead of emulating EDRAM and the
+  GPU's timing from PM4. Keep `RECOMP_D3D_MIRROR=0` working as the fallback and comparison.
+  Only use the XDK for names, addresses and structure offsets; never copy its code or headers.
 - In a worktree whose `generated/` entries are symlinks to main's, **delete those symlinks before
   regenerating**, or `xrecomp` writes into main's copy.
 - Verify with real runs (`--headless --seconds N --log-dir build/<run>`), frame dumps

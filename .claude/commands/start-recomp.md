@@ -54,7 +54,9 @@ short summary of its output:
 - import counts (xboxkrnl / xam / other modules; functions vs variables). Check how many of those
   imports the runtime implements; `xrun --dump-imports` lists them after the first build;
 - the save/restore helpers and setjmp/longjmp it found (or the ones missing);
-- the size summary: code bytes, `.pdata` functions, instruction count, embedded sections.
+- the size summary: code bytes, `.pdata` functions, instruction count, embedded sections;
+- the static libraries and their versions, above all D3D9's (the D3D mirror's hook list and
+  structure offsets depend on it; see `docs/plans/d3d-mirror.md`).
 
 It writes `config/game.toml`. If it fails or a helper is missing, note it as the first task. Don't
 fix it now.
@@ -72,6 +74,11 @@ Ask in two or three rounds:
 5. **What they already know**: reference projects (other recomps of this or similar titles, Xenia
    compatibility reports), known issues, engine/middleware (e.g. Havok, Bink, a known engine),
    anything to avoid.
+6. **The XDK** matching the title's D3D version: do they have it locally? Graphics take the D3D
+   mirror route by default (`docs/plans/d3d-mirror.md`), and matching the XDK's D3D library is the
+   fast way to name the functions to hook. It stays under `private/` (never committed), and only
+   names, addresses and structure offsets are used. Without it, D3D is found from anchors (the Vd*
+   import callers, the packets functions write), which takes longer.
 
 ## 4. Work split (recommend, then the user decides)
 Make a recommendation from recomp-init's numbers and the skeleton's state (see `docs/roadmap.md`:
@@ -106,6 +113,9 @@ table as a starting point.
 Fill every field of the template: game, source, recomp-init summary, milestone, platforms, commit
 identity and push rule, known facts, subagent limit, the streams with ownership, and today's date.
 Remove the `TODO` markers. Show the user the written file briefly.
+
+Write the graphics route in `docs/project.md` too: the D3D mirror (default), with whether the XDK
+is available for matching.
 
 Then propose the first concrete steps for the chosen milestone, for example:
 1. `xrecomp config/game.toml`: aim for 0 untranslated instructions, 0 unresolved jump tables, and

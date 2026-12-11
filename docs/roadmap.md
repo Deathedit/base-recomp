@@ -31,19 +31,32 @@ title, so for a new title the job is to verify it and fill the gaps.
 ## 3. Integration
 - [ ] I1 CRT init runs, `main` reached (threads created, files opened: list the boot file order)
 - [ ] I2 Vd* sequence (VdInitializeEngines → ring buffer → write-back → video mode → EDRAM retrain)
+- [ ] D3D found (`docs/plans/d3d-mirror.md` step 0): XDK/D3D version, function addresses named in
+      `config/hooks.toml`, trace-only hooks and `RECOMP_D3D_TRACE` working
 - [ ] I3 first XE_SWAP, steady frame rate (record fps, front buffer addresses, size)
 - [ ] I4 frames presented through SDL3 + ash (often black until the draw path works)
 
 ## 4. Draw path and shaders
+The default route is the **D3D mirror** (`docs/plans/d3d-mirror.md`): draws go through PM4 and
+the renderer, but EDRAM emulation is not where the time goes. Surfaces, resolves, swaps and the
+idle wait follow what the game's D3D means.
 - [ ] xenos: the game's shader corpus (containers in the game files and `RECOMP_DUMP_SHADERS`
       captures) translates and passes naga + spirv-val
 - [ ] Renderer: first logos/movies, menus, then 3D scenes render; `RECOMP_VK_VALIDATION=1` clean
-- [ ] Performance: target frame rate in the heaviest scene (record draws/frame, submits, CPU waits)
+- [ ] Write tracking (`gpu/watch.rs`): textures checked by page writes instead of hashing
+- [ ] Mirror steps 2-5: surfaces as independent images, resolves kept on the GPU, swap untiled on
+      the GPU, short idle (with the hazard check run on several routes); frames byte-identical to
+      `RECOMP_D3D_MIRROR=0`
+- [ ] Performance: target frame rate in the heaviest scene (record draws/frame, GPU ms, CP ms, CPU
+      waits); then the CP's own cost (index cache, redundant state, allocations)
+- [ ] Mirror steps 6-7 (draws from the device state, tiling as one pass) if the CP still limits
 
 ## 5. Renderer correctness
 - [ ] New formats and features the title uses (check the "Left" list in `docs/plans/gpu-renderer.md`)
 - [ ] Post-processing chain matches reference footage (resolve dumps, compare against video)
-- [ ] MSAA, EDRAM overlaps, predicated tiling, depth pre-pass/flicker checked in play
+- [ ] MSAA, predicated tiling, depth pre-pass/flicker checked in play
+- [ ] With `RECOMP_D3D_MIRROR=0` (fallback path): EDRAM overlaps and transfers, only if a pass
+      really reads another surface's EDRAM leftovers
 
 ## 6. Input, audio, saves
 - [ ] Pads (hot-plug, rumble), keyboard; autopress scripts for the main menu paths
