@@ -64,7 +64,8 @@ points), not all zeros.
 - `Options::vs_point_sprite`: a VS variant for point lists drawn as triangle lists over vertex indices
   `guest index << 2 | corner`. The corner goes to `POINT_COORD_LOCATION` (17). `Options::ps_point_coord`:
   the PS reads it into param_gen z/w.
-- `ShaderInfo`: interpolator and colour-target use, vertex fetches, `notes` (per-shader
+- `ShaderInfo`: interpolator and colour-target use, vertex fetches, `float_constants` (the `fc`
+  range read, [lo, hi); a relative read takes the stage's whole 256), `notes` (per-shader
   approximations). `translate_wgsl()` gives WGSL without compiling it.
 - `interpolator_count` = SQ_PROGRAM_CNTL vs_export_count + 1 (xenos writes all 16 anyway).
 - vfetch constant select 3 (invalid) clamps to constant 95.

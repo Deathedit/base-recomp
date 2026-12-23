@@ -21,6 +21,10 @@ pub struct Gpu {
     /// Guest physical memory is the driver's dma-buf (`vk::physical`), and
     /// its import extensions are on.
     physical_dmabuf: bool,
+    /// descriptorBindingPartiallyBound: the texture set's unused bindings
+    /// are left unwritten (only what a draw samples is written).
+    /// `RECOMP_PARTIAL_SET1=0` off.
+    pub partially_bound: bool,
 }
 
 pub const PHYSICAL_SIZE: u64 = 512 << 20;
@@ -71,7 +75,13 @@ impl Gpu {
             if supported.geometry_shader != vk::TRUE {
                 tracing::warn!("[vk] no geometry shaders: rectangle lists will draw wrong");
             }
-            let mut f12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+            let partially_bound = std::env::var("RECOMP_PARTIAL_SET1").map_or(true, |v| v != "0") && {
+                let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+                let mut f2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut f12);
+                instance.get_physical_device_features2(physical, &mut f2);
+                f12.descriptor_binding_partially_bound == vk::TRUE
+            };
+            let mut f12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true).descriptor_binding_partially_bound(partially_bound);
             let mut f13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
             let priorities = [1.0f32];
             let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&priorities)];
@@ -117,6 +127,7 @@ impl Gpu {
                 memory,
                 host_memory,
                 physical_dmabuf: physical_fd.is_some(),
+                partially_bound,
             })
         }
     }
@@ -163,6 +174,31 @@ impl Gpu {
                 &vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(self.memory_type(req.memory_type_bits, want, prefer)?),
                 None,
             )?;
+            d.bind_buffer_memory(buffer, memory, 0)?;
+            let ptr = d.map_memory(memory, 0, size, vk::MemoryMapFlags::empty())? as *mut u8;
+            Ok((buffer, memory, ptr))
+        }
+    }
+
+    /// A persistently mapped host-visible buffer, in memory with `prefer` if
+    /// there is some (device-local and host-visible: the GPU reads it fast).
+    pub fn host_buffer_prefer(&self, size: u64, usage: vk::BufferUsageFlags, prefer: vk::MemoryPropertyFlags) -> Result<(vk::Buffer, vk::DeviceMemory, *mut u8)> {
+        unsafe {
+            let d = &self.device;
+            let buffer = d.create_buffer(&vk::BufferCreateInfo::default().size(size).usage(usage), None)?;
+            let req = d.get_buffer_memory_requirements(buffer);
+            let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            let ty = self.memory_type(req.memory_type_bits, want, prefer)?;
+            let memory = match d.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty), None) {
+                Ok(m) => m,
+                // The preferred heap may be small (256 MB without resizable BAR).
+                Err(_) => d.allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(req.size)
+                        .memory_type_index(self.memory_type(req.memory_type_bits, want, vk::MemoryPropertyFlags::empty())?),
+                    None,
+                )?,
+            };
             d.bind_buffer_memory(buffer, memory, 0)?;
             let ptr = d.map_memory(memory, 0, size, vk::MemoryMapFlags::empty())? as *mut u8;
             Ok((buffer, memory, ptr))

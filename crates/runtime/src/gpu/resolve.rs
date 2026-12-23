@@ -386,8 +386,11 @@ mod tests {
         let mut regs = vec![0u32; 0x5003];
         let verts = crate::heap::physical().alloc(64, 64);
         let (pitch, rows) = (1280u32, 720u32);
-        let dest = crate::heap::physical().alloc(pitch * rows * 4, 0x1000);
-        crate::memory::zero(dest, (pitch * rows * 4) as usize);
+        // Tiled: the last band (208 rows) is laid out in whole 32-row tiles,
+        // so the surface reaches row 736, not 720.
+        let size = pitch * rows.next_multiple_of(32) * 4;
+        let dest = crate::heap::physical().alloc(size, 0x1000);
+        crate::memory::zero(dest, size as usize);
         regs[regs::SHADER_CONSTANT_FETCH_00_0 as usize] = physical(verts) | 3;
         regs[regs::SHADER_CONSTANT_FETCH_00_0 as usize + 1] = 6 << 2 | 2;
         regs[regs::PA_SU_VTX_CNTL as usize] = 4;

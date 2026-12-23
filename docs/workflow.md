@@ -178,6 +178,7 @@ nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --h
 | `RECOMP_DUMP_RESOLVES`, `RECOMP_DUMP_SHADERS`, `RECOMP_LOG_DRAWS`, `RECOMP_TRACE_PREDICATION` | GPU traces |
 | `RECOMP_CP_SLOW=ms`, `RECOMP_CP_TIMELINE=first[-last]`, `RECOMP_RENDER_TIMERS=1` | CP and renderer timing: packets slower than ms, every ring segment of those frames, the draw-time split on the frame line (the clock reads cost ~0.5 ms a frame) |
 | `RECOMP_VK_VALIDATION` | validation layer |
+| `RECOMP_INDEX_CACHE=0`, `RECOMP_STATE_SKIP=0`, `RECOMP_TEX_MEMO=0`, `RECOMP_CONST_RANGES=0`, `RECOMP_PARTIAL_SET1=0`, `RECOMP_SET1_KEEP=0`, `RECOMP_CONST_POISON=1` | per-draw CP shortcuts off, for bisecting; poison: NaN in the float constants a draw doesn't upload (`docs/plans/gpu-renderer.md`) |
 | `RECOMP_TEXTURE_WATCH=0` | no write tracking: textures hashed every frame (`gpu/watch.rs`) |
 | `RECOMP_PHYSICAL_DMABUF=0/1` | guest physical memory from the GPU driver: default on RADV only; `0` off, `1` on any driver (`vk/physical.rs`) |
 | `RECOMP_MSAA=0`, `RECOMP_NO_EDRAM_SYNC`, `RECOMP_NO_EDRAM_TRANSFER`, `RECOMP_CPU_RESOLVE`, `RECOMP_NO_HOST_IMPORT`, `RECOMP_NO_RENDERER`, `RECOMP_TEST_SHADERS`, `RECOMP_TEST_COLOR` | renderer fallbacks / bisecting |

@@ -16,6 +16,7 @@
 mod debug;
 mod device;
 mod edram;
+pub mod index_cache;
 pub mod physical;
 pub mod host_shaders;
 pub mod spirv;
@@ -38,6 +39,8 @@ const RING_SIZE: u64 = 256 << 20;
 const READBACK_SIZE: u64 = 64 << 20;
 /// Sets per descriptor pool (pools are recycled per batch).
 const POOL_SETS: u32 = 256;
+/// Texture sets kept across batches before they're all retired.
+const SET1_CACHE_MAX: usize = 4096;
 const TEX_BINDINGS: u32 = 96;
 
 /// A render target key: EDRAM base, pitch, format (colour format, or
@@ -108,6 +111,26 @@ struct Texture {
     /// every frame (no page protection) until frame `hash_until`.
     cpu_streak: u8,
     hash_until: u64,
+}
+
+/// `Renderer::shader_memo`: the shaders of the last draw, by (VS hash,
+/// options, PS hash, options).
+/// A memoised `texture` result (see `Renderer::tex_memo`): the view and
+/// sampler, and the guest ranges it was loaded from (a resolve over them
+/// drops it).
+struct TexMemo {
+    view: (vk::ImageView, vk::Sampler),
+    ranges: Arc<(texture::Layout, Vec<(u32, u32)>)>,
+}
+
+struct ShaderMemo {
+    key: (u64, xenos::Options, u64, xenos::Options),
+    vs_id: ShaderId,
+    ps_id: ShaderId,
+    vs_mod: vk::ShaderModule,
+    ps_mod: vk::ShaderModule,
+    vs_c: Arc<super::shader::Compiled>,
+    ps_c: Arc<super::shader::Compiled>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -266,6 +289,11 @@ struct Stats {
     textures_clean: u64,
     /// Set 1 descriptor sets written.
     set1_writes: u64,
+    /// Texture uses answered by `tex_memo`, and looked up in full.
+    tex_memo_hits: u64,
+    tex_lookups: u64,
+    /// Uniform blocks written to the ring (floats, bools, fetch, system).
+    block_uploads: [u64; 4],
     ns_protect: u64,
     /// Nanoseconds of us_draw in: EDRAM overlap syncs, index conversion,
     /// constant blocks, set 1, command recording.
@@ -312,6 +340,64 @@ impl Ring {
     fn write(&mut self, offset: u64, data: &[u8]) {
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(offset as usize), data.len()) };
     }
+}
+
+/// `RECOMP_TEX_MEMO=0`: every texture use is looked up in full (no per-frame
+/// memo of fetch constant to view).
+fn tex_memo_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RECOMP_TEX_MEMO").map_or(true, |v| v != "0"))
+}
+
+/// `RECOMP_CONST_RANGES=0`: every float constant block uploaded whole, not
+/// only the constants the draw's shaders read.
+fn const_ranges_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RECOMP_CONST_RANGES").map_or(true, |v| v != "0"))
+}
+
+/// `RECOMP_CONST_POISON=1` (a test): the float constants the upload skips are
+/// NaN instead of stale, so a shader reading one shows.
+fn const_poison() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RECOMP_CONST_POISON").is_ok_and(|v| v == "1"))
+}
+
+/// Whether constants [have) hold every constant in [need) (`fc` indices).
+fn covers(have: (u32, u32), need: (u32, u32)) -> bool {
+    need.0 >= need.1 || (have.0 <= need.0 && need.1 <= have.1)
+}
+
+/// `RECOMP_SET1_KEEP=0`: texture sets are written again in every batch (the
+/// cache is cleared at each submit), not kept across batches.
+fn set1_keep() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RECOMP_SET1_KEEP").map_or(true, |v| v != "0"))
+}
+
+/// `RECOMP_STATE_SKIP=0`: every draw binds and sets all its state again.
+fn state_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("RECOMP_STATE_SKIP").is_ok_and(|v| v == "0"))
+}
+
+/// A draw's bound and dynamic state, to skip what the previous draw set.
+#[derive(Clone, Copy, PartialEq)]
+struct DrawState {
+    pipeline: vk::Pipeline,
+    sets: [vk::DescriptorSet; 2],
+    offsets: [u32; 4],
+    index_buffer: vk::Buffer,
+    viewport: [u32; 2],
+    scissor: [i32; 4],
+    blend: [u32; 4],
+    cull: vk::CullModeFlags,
+    face: vk::FrontFace,
+    depth: (bool, bool, vk::CompareOp),
+    stencil: bool,
+    ops: [(vk::StencilOp, vk::StencilOp, vk::StencilOp, vk::CompareOp); 2],
+    masks: [(u32, u32, u32); 2],
+    bias: [u32; 2],
 }
 
 /// The resolve compute pipeline (imported physical memory only).
@@ -407,9 +493,32 @@ pub struct Renderer {
     free_pools: Vec<vk::DescriptorPool>,
     /// Set 1 contents already written in this batch.
     set1_cache: HashMap<Vec<(u32, vk::ImageView, vk::Sampler)>, vk::DescriptorSet>,
+    /// The pools of `set1_cache`'s sets: kept across batches (texture views
+    /// live until a scale change, which retires them all).
+    set1_pools: Vec<vk::DescriptorPool>,
     last_set1: Option<(Vec<(u32, vk::ImageView, vk::Sampler)>, vk::DescriptorSet)>,
+    /// What the last draw in this command buffer bound and set (None: unknown).
+    last_draw_state: Option<DrawState>,
+    /// Texture layouts and their guest ranges by fetch constant.
+    layouts: HashMap<[u32; 6], Arc<(texture::Layout, Vec<(u32, u32)>)>>,
+    /// `texture`'s results by fetch constant and dimension, while
+    /// `tex_memo_stamp` holds; a resolve drops the entries it overlaps.
+    tex_memo: HashMap<[u32; 7], TexMemo>,
+    tex_memo_stamp: [u64; 3],
+    /// Bumped when textures or their views are destroyed (nothing does
+    /// before the renderer drops; resolution scaling would).
+    tex_epoch: u64,
+    /// The texture bindings list, reused by every draw.
+    scratch_bindings: Vec<(u32, vk::ImageView, vk::Sampler)>,
     /// The last uniform blocks uploaded in this batch (bytes, ring offset).
     last_blocks: [(Vec<u8>, Option<u32>); 4],
+    /// The float constants written into `last_blocks[0]`'s block: the
+    /// vertex and pixel ranges (`fc` indices; the rest of it is stale).
+    last_floats: [(u32, u32); 2],
+    /// The constant counters of the draw being recorded, and those of the
+    /// blocks at `last_blocks`' offsets (`cp::ConstGens`).
+    draw_gens: crate::gpu::cp::ConstGens,
+    last_gens: [u64; 3],
     set0_layout: vk::DescriptorSetLayout,
     set1_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
@@ -421,6 +530,11 @@ pub struct Renderer {
     modules: HashMap<(ShaderId, bool), vk::ShaderModule>,
     infos: HashMap<ShaderId, xenos::ShaderInfo>,
     pipelines: HashMap<PipelineKey, vk::Pipeline>,
+    /// The last draw's shaders and pipeline: consecutive draws mostly use
+    /// the same ones, so they skip the cache lookups (never freed while
+    /// the renderer runs).
+    shader_memo: Option<ShaderMemo>,
+    pipeline_memo: Option<(PipelineKey, vk::Pipeline)>,
     rts: HashMap<RtKey, RenderTarget>,
     pass: Option<PassKey>,
     textures: HashMap<TexKey, Texture>,
@@ -437,6 +551,8 @@ pub struct Renderer {
     /// Guest ranges whose shadow copy matches guest memory (resolved this
     /// frame).
     shadow_valid: Vec<(u32, u32)>,
+    /// Index lists kept on the GPU (None: RECOMP_INDEX_CACHE=0 or no memory).
+    index_cache: Option<index_cache::IndexCache>,
     frame: u64,
     stats: Stats,
     frame_stats: Stats,
@@ -760,7 +876,13 @@ impl Renderer {
                         .stage_flags(stages)
                 })
                 .collect();
-            let set1_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&b1), None)?;
+            let flags1 = vec![vk::DescriptorBindingFlags::PARTIALLY_BOUND; b1.len()];
+            let mut flags1_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags1);
+            let mut info1 = vk::DescriptorSetLayoutCreateInfo::default().bindings(&b1);
+            if gpu.partially_bound {
+                info1 = info1.push_next(&mut flags1_info);
+            }
+            let set1_layout = d.create_descriptor_set_layout(&info1, None)?;
             let layouts = [set0_layout, set1_layout];
             let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts), None)?;
 
@@ -931,8 +1053,18 @@ impl Renderer {
                 batch_pools: Vec::new(),
                 free_pools: Vec::new(),
                 set1_cache: HashMap::default(),
+                set1_pools: Vec::new(),
                 last_set1: None,
+                last_draw_state: None,
+                layouts: HashMap::default(),
+                tex_memo: HashMap::default(),
+                tex_memo_stamp: [u64::MAX; 3],
+                tex_epoch: 0,
+                scratch_bindings: Vec::new(),
                 last_blocks: Default::default(),
+                last_floats: [(0, 0); 2],
+                draw_gens: Default::default(),
+                last_gens: [0; 3],
                 set0_layout,
                 set1_layout,
                 layout,
@@ -943,6 +1075,8 @@ impl Renderer {
                 modules: HashMap::default(),
                 infos: HashMap::default(),
                 pipelines: HashMap::default(),
+                shader_memo: None,
+                pipeline_memo: None,
                 rts: HashMap::default(),
                 pass: None,
                 textures: HashMap::default(),
@@ -955,6 +1089,11 @@ impl Renderer {
                 resolve_gen: 0,
                 shadow_valid: Vec::new(),
                 frame: 0,
+                index_cache: if index_cache::enabled() {
+                    index_cache::IndexCache::new(&gpu).map_err(|e| tracing::warn!("[vk] no index cache: {e:#}")).ok()
+                } else {
+                    None
+                },
                 stats: Stats::default(),
                 frame_stats: Stats::default(),
                 logged: Default::default(),
@@ -1077,6 +1216,28 @@ impl Renderer {
         Ok(unsafe { self.gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(p).set_layouts(&layouts))? }[0])
     }
 
+    /// A texture set from the pools kept across batches.
+    fn alloc_set1(&mut self) -> Result<vk::DescriptorSet> {
+        let layouts = [self.set1_layout];
+        if let Some(&p) = self.set1_pools.last() {
+            if let Ok(s) = unsafe { self.gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(p).set_layouts(&layouts)) } {
+                return Ok(s[0]);
+            }
+        }
+        let p = self.new_pool()?;
+        self.set1_pools.push(p);
+        Ok(unsafe { self.gpu.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(p).set_layouts(&layouts))? }[0])
+    }
+
+    /// Forgets every cached texture set: their pools go with the batch
+    /// being recorded, reset once the GPU has finished it (and every batch
+    /// before it, which may use them too).
+    pub(super) fn retire_set1_cache(&mut self) {
+        self.batch_pools.extend(self.set1_pools.drain(..));
+        self.set1_cache.clear();
+        self.last_set1 = None;
+    }
+
     fn begin(&mut self) -> Result<()> {
         if self.recording {
             return Ok(());
@@ -1101,6 +1262,7 @@ impl Renderer {
         }
         self.recording = true;
         self.dirty = true;
+        self.last_draw_state = None;
         if !self.dummies_ready {
             self.dummies_ready = true;
             for (img, _, _) in self.dummy {
@@ -1146,7 +1308,8 @@ impl Renderer {
     fn record_memory_write(&mut self, physical: u32, bytes: &[u8]) -> Result<()> {
         self.begin()?;
         let offset = physical & 0x1FFF_FFFC;
-        watch::mark_written(offset, offset + bytes.len() as u32);
+        // Marked written for the page watch at `flush_fences`, once per run
+        // of words (three locked operations a mark, ~600 fences a frame).
         // Per dword: a newer value for the same word replaces the older one
         // (writes in one barrier-free group have no order among themselves).
         for (i, w) in bytes.chunks(4).enumerate() {
@@ -1182,6 +1345,7 @@ impl Renderer {
                 i += 1;
             }
             unsafe { self.gpu.device.cmd_update_buffer(self.cmd, self.physical, start as u64, &run) };
+            watch::mark_written(start, start + run.len() as u32);
         }
         let mb = [vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
@@ -1261,8 +1425,9 @@ impl Renderer {
         self.submitted = value;
         self.in_flight.push_back(Batch { value, cmd: self.cmd, pools: std::mem::take(&mut self.batch_pools), ring_end: self.ring.head });
         self.recording = false;
-        self.set1_cache.clear();
-        self.last_set1 = None;
+        if !set1_keep() {
+            self.retire_set1_cache();
+        }
         for b in &mut self.last_blocks {
             b.1 = None;
         }
@@ -1581,13 +1746,63 @@ impl Renderer {
         })
     }
 
+    /// What decides `texture`'s result besides the fetch constant and
+    /// resolves (`tex_memo_resolved`): the frame (textures are checked once
+    /// a frame; other GPU writes are seen at the next), CPU writes to watched
+    /// pages, and textures or views dropped.
+    fn tex_stamp(&self) -> [u64; 3] {
+        [self.frame, watch::FAULTS.load(std::sync::atomic::Ordering::Relaxed), self.tex_epoch]
+    }
+
+    /// A resolve wrote [start, end): textures loaded from there are stale.
+    fn tex_memo_resolved(&mut self, start: u32, end: u32) {
+        if !self.tex_memo.is_empty() {
+            self.tex_memo.retain(|_, m| !m.ranges.1.iter().any(|&(a, b)| start < b && a < end));
+        }
+    }
+
+    /// The view and sampler for texture fetch `slot` sampled with `dim`
+    /// (`texture_lookup`), memoised within a frame by the fetch constant.
+    fn texture(&mut self, regs: &[u32], slot: u32, dim: u32) -> Result<Option<(vk::ImageView, vk::Sampler)>> {
+        if !tex_memo_on() {
+            return self.texture_lookup(regs, slot, dim);
+        }
+        let base = (regs::SHADER_CONSTANT_FETCH_00_0 + slot * 6) as usize;
+        let mut k = [0u32; 7];
+        k[..6].copy_from_slice(&regs[base..base + 6]);
+        k[6] = dim;
+        let stamp = self.tex_stamp();
+        if stamp != self.tex_memo_stamp {
+            self.tex_memo.clear();
+            self.tex_memo_stamp = stamp;
+        } else if let Some(m) = self.tex_memo.get(&k) {
+            let view = m.view;
+            self.frame_stats.tex_memo_hits += 1;
+            return Ok(Some(view));
+        }
+        let resolves = self.resolve_gen;
+        let r = self.texture_lookup(regs, slot, dim)?;
+        // Only a result nothing changed under (a lookup may wait for
+        // resolves).
+        if let Some(view) = r
+            && self.tex_stamp() == stamp
+            && self.resolve_gen == resolves
+            && let Some(ranges) = self.layouts.get(&<[u32; 6]>::try_from(&k[..6]).unwrap()).cloned()
+        {
+            self.tex_memo.insert(k, TexMemo { view, ranges });
+        }
+        Ok(r)
+    }
+
     /// The image view for texture slot `slot`, sampled by the shader as
     /// `dim` (1 = 1D/2D, 2 = 3D, 3 = cube): mips, cube faces and volumes,
     /// loaded on the CPU, or on the GPU from the shadow when this frame's
     /// resolves wrote it.
-    fn texture(&mut self, regs: &[u32], slot: u32, dim: u32) -> Result<Option<(vk::ImageView, vk::Sampler)>> {
+    fn texture_lookup(&mut self, regs: &[u32], slot: u32, dim: u32) -> Result<Option<(vk::ImageView, vk::Sampler)>> {
+        self.frame_stats.tex_lookups += 1;
         let base = (regs::SHADER_CONSTANT_FETCH_00_0 + slot * 6) as usize;
-        let t = TextureFetch::decode(&regs[base..base + 6]);
+        let words: [u32; 6] = regs[base..base + 6].try_into().unwrap();
+        let t = TextureFetch::decode(&words);
         if t.kind != 2 {
             return Ok(None);
         }
@@ -1596,13 +1811,26 @@ impl Renderer {
             self.log_once(format!("texture slot {slot}: fetch dimension {} sampled as {dim}", t.dimension));
             return Ok(None);
         }
-        let layout = match texture::layout(&t) {
-            Ok(l) => l,
-            Err(e) => {
-                self.log_once(format!("texture not loaded (slot {slot}, format {}, dimension {}): {e}", t.format, t.dimension));
-                return Ok(None);
-            }
+        // The layout and its ranges depend on the fetch constant alone.
+        let memo = match self.layouts.get(&words) {
+            Some(m) => Arc::clone(m),
+            None => match texture::layout(&t) {
+                Ok(l) => {
+                    if self.layouts.len() > 4096 {
+                        self.layouts.clear();
+                    }
+                    let ranges = l.ranges();
+                    let m = Arc::new((l, ranges));
+                    self.layouts.insert(words, Arc::clone(&m));
+                    m
+                }
+                Err(e) => {
+                    self.log_once(format!("texture not loaded (slot {slot}, format {}, dimension {}): {e}", t.format, t.dimension));
+                    return Ok(None);
+                }
+            },
         };
+        let layout = &memo.0;
         let signed = t.signed() && layout.info.host.signed().is_some();
         if (0..4).any(|c| (t.signs >> (2 * c)) & 3 == 1) && !signed {
             self.log_once(format!("texture format {} with signed components {:02x} sampled unsigned", t.format, t.signs));
@@ -1622,7 +1850,7 @@ impl Renderer {
             levels: layout.level_count(),
             signed,
         };
-        let ranges = layout.ranges();
+        let ranges: &[(u32, u32)] = &memo.1;
         let frame = self.frame;
         let overlaps = |s: u32, e: u32| ranges.iter().any(|&(a, b)| s < b && a < e);
         let watching = watch::enabled();
@@ -1655,7 +1883,7 @@ impl Renderer {
                 }
                 let tp = std::time::Instant::now();
                 let g = watch::snapshot();
-                for &(a, b) in &ranges {
+                for &(a, b) in ranges {
                     watch::protect(a, b);
                 }
                 r.frame_stats.ns_protect += tp.elapsed().as_nanos() as u64;
@@ -1670,7 +1898,7 @@ impl Renderer {
                     tex.watch_gen = g;
                 }
             } else {
-                for &(a, b) in &ranges {
+                for &(a, b) in ranges {
                     self.wait_resolves(a, b)?;
                 }
                 // CPU writes since the last watched check (a GPU untile's
@@ -1684,7 +1912,7 @@ impl Renderer {
                 // Hash the guest bytes in place (unswapped): converts only on a change.
                 let th = std::time::Instant::now();
                 let mut hash = 0u64;
-                for &(a, b) in &ranges {
+                for &(a, b) in ranges {
                     let bytes = unsafe { crate::memory::slice(crate::memory::physical_to_guest(a), (b - a) as usize) };
                     hash = hash.rotate_left(17) ^ texture::hash_bytes(bytes);
                 }
@@ -1975,29 +2203,34 @@ impl Renderer {
             self.last_set1 = Some((bindings.to_vec(), set));
             return Ok(set);
         }
-        let mut list: Vec<(vk::ImageView, vk::Sampler)> = (0..TEX_BINDINGS)
-            .map(|i| (self.dummy[(i / 32) as usize].2, self.dummy_sampler))
-            .collect();
-        for &(b, v, s) in bindings {
-            list[b as usize] = (v, s);
+        if self.set1_cache.len() >= SET1_CACHE_MAX {
+            self.retire_set1_cache();
         }
-        let set = self.alloc_set(self.set1_layout)?;
-        let infos: Vec<[vk::DescriptorImageInfo; 1]> = list
-            .iter()
-            .map(|&(v, s)| [vk::DescriptorImageInfo { sampler: s, image_view: v, image_layout: vk::ImageLayout::GENERAL }])
-            .collect();
-        let writes: Vec<_> = infos
-            .iter()
-            .enumerate()
-            .map(|(i, info)| {
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(i as u32)
-                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .image_info(info)
-            })
-            .collect();
-        unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
+        let set = self.alloc_set1()?;
+        let info = |v, s| [vk::DescriptorImageInfo { sampler: s, image_view: v, image_layout: vk::ImageLayout::GENERAL }];
+        fn write(set: vk::DescriptorSet, b: u32, info: &[vk::DescriptorImageInfo; 1]) -> vk::WriteDescriptorSet<'_> {
+            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(b).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(info)
+        }
+        if self.gpu.partially_bound && bindings.len() <= 32 {
+            // Only the draw's textures: what the shaders sample.
+            let mut infos = [[vk::DescriptorImageInfo::default()]; 32];
+            for (i, &(_, v, s)) in bindings.iter().enumerate() {
+                infos[i] = info(v, s);
+            }
+            let mut writes = [vk::WriteDescriptorSet::default(); 32];
+            for (i, &(b, _, _)) in bindings.iter().enumerate() {
+                writes[i] = write(set, b, &infos[i]);
+            }
+            unsafe { self.gpu.device.update_descriptor_sets(&writes[..bindings.len()], &[]) };
+        } else {
+            let mut list: Vec<(vk::ImageView, vk::Sampler)> = (0..TEX_BINDINGS).map(|i| (self.dummy[(i / 32) as usize].2, self.dummy_sampler)).collect();
+            for &(b, v, s) in bindings {
+                list[b as usize] = (v, s);
+            }
+            let infos: Vec<[vk::DescriptorImageInfo; 1]> = list.iter().map(|&(v, s)| info(v, s)).collect();
+            let writes: Vec<_> = infos.iter().enumerate().map(|(i, info)| write(set, i as u32, info)).collect();
+            unsafe { self.gpu.device.update_descriptor_sets(&writes, &[]) };
+        }
         self.set1_cache.insert(bindings.to_vec(), set);
         self.last_set1 = Some((bindings.to_vec(), set));
         self.frame_stats.set1_writes += 1;
@@ -2030,9 +2263,6 @@ impl Renderer {
     }
 
     fn try_draw(&mut self, regs: &[u32], shaders: &ShaderState, packet: &draw::DrawPacket) -> Result<bool> {
-        let mode = regs[regs::RB_MODECONTROL as usize] & 7;
-        let color_mask = regs[regs::RB_COLOR_MASK as usize];
-        let dc = DepthControl::decode(regs[regs::RB_DEPTHCONTROL as usize]);
         let (mut vs_opts, mut ps_opts) = regs::shader_options(regs);
         // Point lists draw as sprites: quads from the VS variant (no
         // geometry shader), sprite coordinates in param_gen's z/w.
@@ -2041,32 +2271,66 @@ impl Renderer {
         ps_opts.ps_point_coord = sprites;
 
         // Shaders.
-        let (Some(vs_m), Some(ps_m)) = (shaders.vs.clone(), shaders.ps.clone()) else {
+        let (Some(vs_m), Some(ps_m)) = (shaders.vs.as_ref(), shaders.ps.as_ref()) else {
             self.stats.skipped_shader += 1;
             self.frame_stats.skipped_shader += 1;
             return Ok(false);
         };
-        let textured_test = packet.initiator.prim_type != regs::prim::RECTANGLE_LIST;
-        let (vs_id, mut ps_id, vs_mod, mut ps_mod, ps_info) = if let Some([cv, cp, tv, tp]) = self.test_modules {
-            if textured_test {
-                (ShaderId::TestTextured, ShaderId::TestTextured, tv, tp, None)
-            } else {
-                (ShaderId::Test, ShaderId::Test, cv, cp, None)
+        if self.test_modules.is_some() {
+            return self.draw_with(regs, shaders, packet, None, ps_opts, sprites, ps_m);
+        }
+        // The draw borrows the memo (no reference counting per draw: the
+        // atomics also waited for the ring writes before them).
+        let key = (vs_m.hash, vs_opts, ps_m.hash, ps_opts);
+        let memo = match self.shader_memo.take() {
+            Some(m) if m.key == key => m,
+            _ => {
+                let vs_c = self.translations.get(vs_m, vs_opts);
+                let ps_c = self.translations.get(ps_m, ps_opts);
+                let (Some(vs_c), Some(ps_c)) = (vs_c, ps_c) else {
+                    self.stats.skipped_shader += 1;
+                    self.frame_stats.skipped_shader += 1;
+                    return Ok(false);
+                };
+                let vs_id = ShaderId::Xenos(vs_m.hash, vs_opts);
+                let ps_id = ShaderId::Xenos(ps_m.hash, ps_opts);
+                let vs_mod = self.shader_module(vs_id, false, &vs_c.spirv)?;
+                let ps_mod = self.shader_module(ps_id, true, &ps_c.spirv)?;
+                self.infos.entry(vs_id).or_insert_with(|| vs_c.info.clone());
+                ShaderMemo { key, vs_id, ps_id, vs_mod, ps_mod, vs_c, ps_c }
             }
-        } else {
-            let vs_c = self.translations.get(&vs_m, vs_opts);
-            let ps_c = self.translations.get(&ps_m, ps_opts);
-            let (Some(vs_c), Some(ps_c)) = (vs_c, ps_c) else {
-                self.stats.skipped_shader += 1;
-                self.frame_stats.skipped_shader += 1;
-                return Ok(false);
-            };
-            let vs_id = ShaderId::Xenos(vs_m.hash, vs_opts);
-            let ps_id = ShaderId::Xenos(ps_m.hash, ps_opts);
-            let vs_mod = self.shader_module(vs_id, false, &vs_c.spirv)?;
-            let ps_mod = self.shader_module(ps_id, true, &ps_c.spirv)?;
-            self.infos.entry(vs_id).or_insert_with(|| vs_c.info.clone());
-            (vs_id, ps_id, vs_mod, ps_mod, Some((Arc::clone(&vs_c), Arc::clone(&ps_c))))
+        };
+        let r = self.draw_with(regs, shaders, packet, Some(&memo), ps_opts, sprites, ps_m);
+        self.shader_memo = Some(memo);
+        r
+    }
+
+    /// `try_draw` with the shaders resolved (`memo`; None: the test shaders).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_with(
+        &mut self,
+        regs: &[u32],
+        shaders: &ShaderState,
+        packet: &draw::DrawPacket,
+        memo: Option<&ShaderMemo>,
+        ps_opts: xenos::Options,
+        sprites: bool,
+        ps_m: &super::shader::Microcode,
+    ) -> Result<bool> {
+        let mode = regs[regs::RB_MODECONTROL as usize] & 7;
+        let color_mask = regs[regs::RB_COLOR_MASK as usize];
+        let dc = DepthControl::decode(regs[regs::RB_DEPTHCONTROL as usize]);
+        let textured_test = packet.initiator.prim_type != regs::prim::RECTANGLE_LIST;
+        let (vs_id, mut ps_id, vs_mod, mut ps_mod, ps_info) = match memo {
+            Some(m) => (m.vs_id, m.ps_id, m.vs_mod, m.ps_mod, Some((&*m.vs_c, &*m.ps_c))),
+            None => {
+                let [cv, cp, tv, tp] = self.test_modules.unwrap();
+                if textured_test {
+                    (ShaderId::TestTextured, ShaderId::TestTextured, tv, tp, None)
+                } else {
+                    (ShaderId::Test, ShaderId::Test, cv, cp, None)
+                }
+            }
         };
 
         // Render targets.
@@ -2123,7 +2387,7 @@ impl Renderer {
             let dropped = ps_c.info.color_targets & !bound;
             if dropped != 0 {
                 let opts = xenos::Options { ps_dropped_outputs: dropped, ..ps_opts };
-                let Some(c) = self.translations.get(&ps_m, opts) else {
+                let Some(c) = self.translations.get(ps_m, opts) else {
                     self.stats.skipped_shader += 1;
                     self.frame_stats.skipped_shader += 1;
                     return Ok(false);
@@ -2135,21 +2399,15 @@ impl Renderer {
 
         // Indices.
         let ti = fine_timers().then(std::time::Instant::now);
-        let mut indices = draw::read_indices(packet);
-        // RECOMP_TEST_SHADERS: the clear's vertex stride from the largest index.
-        let raw_max = if self.test_modules.is_some() { indices.iter().copied().max().unwrap_or(0) } else { 0 };
-        let restarts = draw::prepare_in_place(&mut indices, regs[regs::VGT_INDX_OFFSET as usize], draw::reset_index(regs));
-        let Some((mut topology, mut indices)) = draw::expand_owned(packet.initiator.prim_type, indices, restarts) else {
+        // RECOMP_TEST_SHADERS: raw_max gives the clear's vertex stride.
+        let Some((topology, indices, raw_max)) = self.draw_indices(regs, packet, sprites)? else {
             self.log_once(format!("primitive type {:#x} not drawn", packet.initiator.prim_type));
             self.stats.skipped_other += 1;
             self.frame_stats.skipped_other += 1;
             return Ok(false);
         };
-        if sprites {
-            indices = draw::point_sprite_indices(&indices);
-            topology = Topology::TriangleList;
-        }
-        if indices.is_empty() {
+        let index_count = indices.count();
+        if index_count == 0 {
             self.stats.skipped_other += 1;
             self.frame_stats.skipped_other += 1;
             return Ok(false);
@@ -2161,7 +2419,9 @@ impl Renderer {
         self.begin()?;
 
         // Vertex data (mirror path) and textures.
-        let mut tex_bindings = Vec::new();
+        // Reused across draws (no allocation per draw).
+        let mut tex_bindings = std::mem::take(&mut self.scratch_bindings);
+        tex_bindings.clear();
         let mut stride = 0u32;
         // Sign modes 2 (biased) and 3 (gamma) on any component: the shader applies them.
         let mut shader_signs = false;
@@ -2171,8 +2431,7 @@ impl Renderer {
                     let (a, _, s) = regs::vertex_fetch(regs, v as u32);
                     self.mirror_range(a, s);
                 }
-                let uses: Vec<xenos::TextureUse> = vs_c.info.textures.iter().chain(ps_c.info.textures.iter()).copied().collect();
-                for u in uses {
+                for &u in vs_c.info.textures.iter().chain(ps_c.info.textures.iter()) {
                     let (binding, dim) = match u.dim {
                         xenos::TextureDim::D1 | xenos::TextureDim::D2 => (u.slot as u32, 1),
                         xenos::TextureDim::D3 => (xenos::binding::TEX3D + u.slot as u32, 2),
@@ -2181,12 +2440,15 @@ impl Renderer {
                     let signs = (regs[(regs::SHADER_CONSTANT_FETCH_00_0 + u.slot as u32 * 6) as usize] >> 2) & 0xFF;
                     shader_signs |= (0..4).any(|c| (signs >> (2 * c)) & 2 != 0);
                     if binding < TEX_BINDINGS {
-                        let t0 = std::time::Instant::now();
+                        let t0 = fine_timers().then(std::time::Instant::now);
                         let r = self.texture(regs, u.slot as u32, dim)?;
-                        self.frame_stats.us_texture += t0.elapsed().as_micros() as u64;
-                        if let Some((v, s)) = r {
-                            tex_bindings.push((binding, v, s));
+                        if let Some(t0) = t0 {
+                            self.frame_stats.us_texture += t0.elapsed().as_micros() as u64;
                         }
+                        // A texture that can't be loaded samples the dummy
+                        // (written: unused bindings may be left unwritten).
+                        let (v, s) = r.unwrap_or((self.dummy[(binding / 32) as usize].2, self.dummy_sampler));
+                        tex_bindings.push((binding, v, s));
                     }
                 }
             }
@@ -2212,7 +2474,14 @@ impl Renderer {
             (rt.width, rt.height, rt.samples)
         };
         let pkey = PipelineKey { vs: vs_id, ps: ps_id, topology, colors, masks, blend, depth: depth_format, samples };
-        let pipeline = self.pipeline(pkey, vs_mod, ps_mod)?;
+        let pipeline = match self.pipeline_memo {
+            Some((k, p)) if k == pkey => p,
+            _ => {
+                let p = self.pipeline(pkey, vs_mod, ps_mod)?;
+                self.pipeline_memo = Some((pkey, p));
+                p
+            }
+        };
 
         // Uniforms and indices into the ring. The viewport (and the NDC
         // transform) is one size for every pass, not the attachment's: a
@@ -2269,8 +2538,11 @@ impl Renderer {
             reg_bytes(regs, 0x4800..0x48C0),
             sys_bytes,
         ];
-        // Host order is little-endian: the u32 indices as bytes.
-        let index_bytes: &[u8] = unsafe { std::slice::from_raw_parts(indices.as_ptr() as *const u8, indices.len() * 4) };
+        // Host order is little-endian: the u32 indices as bytes (ring only).
+        let index_bytes: &[u8] = match &indices {
+            index_cache::Indices::Ring(v) => unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) },
+            index_cache::Indices::Cached { .. } => &[],
+        };
         let need = 4 * self.ubo_align + 8192 + 1024 + index_bytes.len() as u64 + 64;
         if self.ensure_ring(need)? {
             return self.try_draw(regs, shaders, packet);
@@ -2278,29 +2550,87 @@ impl Renderer {
         self.begin()?;
         // Set 1 after the last possible submit (its pool belongs to the batch).
         let t1 = tc.map(|_| std::time::Instant::now());
-        let set1 = self.set1(&tex_bindings)?;
+        let set1 = self.set1(&tex_bindings);
+        self.scratch_bindings = tex_bindings;
+        let set1 = set1?;
         let t1_end = tc.map(|_| std::time::Instant::now());
         if let (Some(a), Some(b)) = (t1, t1_end) {
             self.frame_stats.ns_set1 += (b - a).as_nanos() as u64;
         }
         let mut offsets = [0u32; 4];
+        // The float constants the shaders read, vertex and pixel (only those
+        // are written: ~1,300 8 KB blocks a race frame otherwise).
+        let floats: [(u32, u32); 2] = match ps_info {
+            Some((v, p)) if test_floats.is_none() && self.test_modules.is_none() && const_ranges_on() => [
+                v.info.float_constants.map_or((0, 256), |(a, b)| (a as u32, b as u32)),
+                p.info.float_constants.map_or((256, 512), |(a, b)| (a as u32, b as u32)),
+            ],
+            _ => [(0, 256), (256, 512)],
+        };
+        // Blocks 0-2 are cp::CONST_BLOCKS in the order floats, bools, fetch.
+        const GEN_OF_BLOCK: [Option<usize>; 4] = [Some(0), Some(2), Some(1), None];
         for (i, b) in blocks.into_iter().enumerate() {
-            // The same constants as the previous draw in this batch: reuse them.
+            // The same constants as the previous draw in this batch: reuse
+            // them. Known unchanged when the CP's counter is (no compare);
+            // compared otherwise (tests, the system constants).
+            let counter = GEN_OF_BLOCK[i].map(|g| self.draw_gens.0[g]).filter(|&g| g != 0 && !(i == 0 && test_floats.is_some()));
             let last = &mut self.last_blocks[i];
-            if let Some(o) = last.1.filter(|_| last.0 == b) {
-                offsets[i] = o;
-                continue;
+            if let Some(o) = last.1 {
+                let same = match counter {
+                    Some(g) => self.last_gens[GEN_OF_BLOCK[i].unwrap()] == g,
+                    None => last.0 == b,
+                } && (i != 0 || (covers(self.last_floats[0], floats[0]) && covers(self.last_floats[1], floats[1])));
+                if same {
+                    offsets[i] = o;
+                    continue;
+                }
             }
             let o = self.ring.alloc(b.len() as u64, self.ubo_align).unwrap();
-            self.ring.write(o, b);
+            if i == 0 && const_poison() {
+                // Test: what isn't written below reads as NaN.
+                let nan = [0xFF, 0xFF, 0xC0, 0x7F].repeat(b.len() / 4);
+                self.ring.write(o, &nan);
+            }
+            if i == 0 {
+                for &(lo, hi) in &floats {
+                    if lo < hi {
+                        let (a, z) = (lo as usize * 16, hi as usize * 16);
+                        self.ring.write(o + a as u64, &b[a..z]);
+                    }
+                }
+                self.last_floats = floats;
+            } else {
+                self.ring.write(o, b);
+            }
+            self.frame_stats.block_uploads[i] += 1;
             offsets[i] = o as u32;
             let last = &mut self.last_blocks[i];
-            last.0.clear();
-            last.0.extend_from_slice(b);
             last.1 = Some(o as u32);
+            match counter {
+                Some(g) => {
+                    // Not compared again while the counter tells.
+                    last.0.clear();
+                    self.last_gens[GEN_OF_BLOCK[i].unwrap()] = g;
+                }
+                None => {
+                    last.0.clear();
+                    last.0.extend_from_slice(b);
+                    if let Some(gi) = GEN_OF_BLOCK[i] {
+                        self.last_gens[gi] = 0;
+                    }
+                }
+            }
         }
-        let index_offset = self.ring.alloc(index_bytes.len() as u64, 4).unwrap();
-        self.ring.write(index_offset, index_bytes);
+        // One index buffer bound per command buffer: the ring or the cache,
+        // with the draw's first index.
+        let (index_buffer, first_index) = match &indices {
+            index_cache::Indices::Ring(_) => {
+                let o = self.ring.alloc(index_bytes.len() as u64, 4).unwrap();
+                self.ring.write(o, index_bytes);
+                (self.ring.buffer, (o / 4) as u32)
+            }
+            index_cache::Indices::Cached { first, .. } => (self.index_cache.as_ref().unwrap().buffer, *first),
+        };
         if let (Some(c), Some(a), Some(b)) = (tc, t1, t1_end) {
             self.frame_stats.ns_consts += ((a - c) + b.elapsed()).as_nanos() as u64;
         }
@@ -2370,36 +2700,81 @@ impl Renderer {
         };
         let front = sop(dc.stencil_func, dc.stencil_fail, dc.stencil_zpass, dc.stencil_zfail);
         let back = if dc.backface_enable { sop(dc.stencil_func_bf, dc.stencil_fail_bf, dc.stencil_zpass_bf, dc.stencil_zfail_bf) } else { front };
+        let has_depth = pass.depth.is_some();
+        let (br, bm, bw) = if dc.backface_enable { (bref, bmask, bwmask) } else { (sref, smask, swmask) };
+        let state = DrawState {
+            pipeline,
+            sets: [self.set0, set1],
+            offsets,
+            index_buffer,
+            viewport: [vw, vh],
+            scissor: [x0, y0, x1, y1],
+            blend: [0, 1, 2, 3].map(|i| regs::f(regs, regs::RB_BLEND_RED + i).to_bits()),
+            cull,
+            face: if sc.face_cw { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE },
+            depth: (has_depth && dc.z_enable, has_depth && dc.z_enable && dc.z_write, vk::CompareOp::from_raw(dc.z_func as i32)),
+            stencil: has_depth && dc.stencil_enable,
+            ops: [front, back],
+            masks: [(sref, smask, swmask), (br, bm, bw)],
+            bias: [(bias_offset * 16_777_216.0).to_bits(), (bias_scale / 16.0).to_bits()],
+        };
+        // Only what differs from the previous draw in this command buffer
+        // (Vulkan keeps bound and dynamic state across draws and passes).
+        let last = if state_skip() { self.last_draw_state.replace(state) } else { None };
+        let changed = |f: &dyn Fn(&DrawState) -> bool| last.as_ref().is_none_or(|l| f(l));
         unsafe {
-            d.cmd_bind_pipeline(self.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
-            d.cmd_bind_descriptor_sets(self.cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &[self.set0, set1], &offsets);
-            d.cmd_bind_index_buffer(self.cmd, self.ring.buffer, index_offset, vk::IndexType::UINT32);
-            d.cmd_set_viewport(self.cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: vw as f32, height: vh as f32, min_depth: 0.0, max_depth: 1.0 }]);
-            d.cmd_set_scissor(
-                self.cmd,
-                0,
-                &[vk::Rect2D { offset: vk::Offset2D { x: x0, y: y0 }, extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 } }],
-            );
-            let bc = [0, 1, 2, 3].map(|i| regs::f(regs, regs::RB_BLEND_RED + i));
-            d.cmd_set_blend_constants(self.cmd, &bc);
-            d.cmd_set_cull_mode(self.cmd, cull);
-            d.cmd_set_front_face(self.cmd, if sc.face_cw { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE });
-            let has_depth = pass.depth.is_some();
-            d.cmd_set_depth_test_enable(self.cmd, has_depth && dc.z_enable);
-            d.cmd_set_depth_write_enable(self.cmd, has_depth && dc.z_enable && dc.z_write);
-            d.cmd_set_depth_compare_op(self.cmd, vk::CompareOp::from_raw(dc.z_func as i32));
-            d.cmd_set_stencil_test_enable(self.cmd, has_depth && dc.stencil_enable);
-            d.cmd_set_stencil_op(self.cmd, vk::StencilFaceFlags::FRONT, front.0, front.1, front.2, front.3);
-            d.cmd_set_stencil_op(self.cmd, vk::StencilFaceFlags::BACK, back.0, back.1, back.2, back.3);
-            let (br, bm, bw) = if dc.backface_enable { (bref, bmask, bwmask) } else { (sref, smask, swmask) };
-            d.cmd_set_stencil_reference(self.cmd, vk::StencilFaceFlags::FRONT, sref);
-            d.cmd_set_stencil_compare_mask(self.cmd, vk::StencilFaceFlags::FRONT, smask);
-            d.cmd_set_stencil_write_mask(self.cmd, vk::StencilFaceFlags::FRONT, swmask);
-            d.cmd_set_stencil_reference(self.cmd, vk::StencilFaceFlags::BACK, br);
-            d.cmd_set_stencil_compare_mask(self.cmd, vk::StencilFaceFlags::BACK, bm);
-            d.cmd_set_stencil_write_mask(self.cmd, vk::StencilFaceFlags::BACK, bw);
-            d.cmd_set_depth_bias(self.cmd, bias_offset * 16_777_216.0, 0.0, bias_scale / 16.0);
-            d.cmd_draw_indexed(self.cmd, indices.len() as u32, 1, 0, 0, 0);
+            if changed(&|l| l.pipeline != state.pipeline) {
+                d.cmd_bind_pipeline(self.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            }
+            if changed(&|l| l.sets != state.sets || l.offsets != state.offsets) {
+                d.cmd_bind_descriptor_sets(self.cmd, vk::PipelineBindPoint::GRAPHICS, self.layout, 0, &state.sets, &offsets);
+            }
+            if changed(&|l| l.index_buffer != state.index_buffer) {
+                d.cmd_bind_index_buffer(self.cmd, index_buffer, 0, vk::IndexType::UINT32);
+            }
+            if changed(&|l| l.viewport != state.viewport) {
+                d.cmd_set_viewport(self.cmd, 0, &[vk::Viewport { x: 0.0, y: 0.0, width: vw as f32, height: vh as f32, min_depth: 0.0, max_depth: 1.0 }]);
+            }
+            if changed(&|l| l.scissor != state.scissor) {
+                d.cmd_set_scissor(
+                    self.cmd,
+                    0,
+                    &[vk::Rect2D { offset: vk::Offset2D { x: x0, y: y0 }, extent: vk::Extent2D { width: (x1 - x0) as u32, height: (y1 - y0) as u32 } }],
+                );
+            }
+            if changed(&|l| l.blend != state.blend) {
+                d.cmd_set_blend_constants(self.cmd, &state.blend.map(f32::from_bits));
+            }
+            if changed(&|l| l.cull != state.cull) {
+                d.cmd_set_cull_mode(self.cmd, cull);
+            }
+            if changed(&|l| l.face != state.face) {
+                d.cmd_set_front_face(self.cmd, state.face);
+            }
+            if changed(&|l| l.depth != state.depth) {
+                d.cmd_set_depth_test_enable(self.cmd, state.depth.0);
+                d.cmd_set_depth_write_enable(self.cmd, state.depth.1);
+                d.cmd_set_depth_compare_op(self.cmd, state.depth.2);
+            }
+            if changed(&|l| l.stencil != state.stencil) {
+                d.cmd_set_stencil_test_enable(self.cmd, state.stencil);
+            }
+            if changed(&|l| l.ops != state.ops) {
+                d.cmd_set_stencil_op(self.cmd, vk::StencilFaceFlags::FRONT, front.0, front.1, front.2, front.3);
+                d.cmd_set_stencil_op(self.cmd, vk::StencilFaceFlags::BACK, back.0, back.1, back.2, back.3);
+            }
+            if changed(&|l| l.masks != state.masks) {
+                d.cmd_set_stencil_reference(self.cmd, vk::StencilFaceFlags::FRONT, sref);
+                d.cmd_set_stencil_compare_mask(self.cmd, vk::StencilFaceFlags::FRONT, smask);
+                d.cmd_set_stencil_write_mask(self.cmd, vk::StencilFaceFlags::FRONT, swmask);
+                d.cmd_set_stencil_reference(self.cmd, vk::StencilFaceFlags::BACK, br);
+                d.cmd_set_stencil_compare_mask(self.cmd, vk::StencilFaceFlags::BACK, bm);
+                d.cmd_set_stencil_write_mask(self.cmd, vk::StencilFaceFlags::BACK, bw);
+            }
+            if changed(&|l| l.bias != state.bias) {
+                d.cmd_set_depth_bias(self.cmd, bias_offset * 16_777_216.0, 0.0, bias_scale / 16.0);
+            }
+            d.cmd_draw_indexed(self.cmd, index_count, 1, first_index, 0, 0);
         }
         if let Some(t) = tr {
             self.frame_stats.ns_record += t.elapsed().as_nanos() as u64;
@@ -2407,7 +2782,7 @@ impl Renderer {
         if self.tracing() {
             let uses: Vec<xenos::TextureUse> =
                 ps_info.as_ref().map(|(v, p)| v.info.textures.iter().chain(p.info.textures.iter()).copied().collect()).unwrap_or_default();
-            self.trace_draw(regs, shaders, &pass, &uses, packet.initiator.prim_type, indices.len());
+            self.trace_draw(regs, shaders, &pass, &uses, packet.initiator.prim_type, index_count as usize);
         }
         self.stats.drawn += 1;
         self.frame_stats.drawn += 1;
@@ -2567,6 +2942,7 @@ impl Renderer {
             self.pending.push((start, end, self.submitted + 1));
             self.resolve_gen += 1;
             self.resolved.push((start, end, self.resolve_gen));
+            self.tex_memo_resolved(start, end);
             watch::mark_written(start, end);
         } else if copy && !depth && samples > 1 {
             // vkCmdCopyImageToBuffer can't read a multisampled image (the
@@ -2602,6 +2978,7 @@ impl Renderer {
             let (_, end, _) = resolve::dest_span(start, r.dest_pitch.max(1), height.max(1), !r.dest.linear, bpp, (x0 as u32, y0 as u32, w, h));
             self.resolve_gen += 1;
             self.resolved.push((start, end, self.resolve_gen));
+            self.tex_memo_resolved(start, end);
             watch::mark_written(start, end);
             self.barrier();
         }
@@ -2677,10 +3054,14 @@ impl Renderer {
 }
 
 impl Backend for Renderer {
-    fn draw(&mut self, regs: &[u32], shaders: &ShaderState, packet: &draw::DrawPacket) -> bool {
-        let t0 = std::time::Instant::now();
+    fn draw(&mut self, regs: &[u32], gens: crate::gpu::cp::ConstGens, shaders: &ShaderState, packet: &draw::DrawPacket) -> bool {
+        // Clock reads per draw only with RECOMP_RENDER_TIMERS (~5% of the CP).
+        let t0 = fine_timers().then(std::time::Instant::now);
+        self.draw_gens = gens;
         let r = self.try_draw(regs, shaders, packet);
-        self.frame_stats.us_draw += t0.elapsed().as_micros() as u64;
+        if let Some(t0) = t0 {
+            self.frame_stats.us_draw += t0.elapsed().as_micros() as u64;
+        }
         let pt = (packet.initiator.prim_type & 31) as usize;
         self.prims[pt][0] += 1;
         if matches!(r, Ok(true)) {
@@ -2742,12 +3123,17 @@ impl Backend for Renderer {
     }
 
     fn end_frame(&mut self, frame: u64) {
+        if frame % 600 == 0
+            && let Some(c) = &self.index_cache
+        {
+            tracing::info!("[vk] index cache: {} hits ({} indices), {} built, {} uncached, {} flushes; {} draws not looked up ({} indices)", c.hits, c.hit_indices, c.misses, c.uncached, c.flushes, c.skipped, c.skipped_indices);
+        }
         self.frame = frame;
         let s = std::mem::take(&mut self.frame_stats);
         // Overlay hook: the stats panel's draw counters, VRAM, Vulkan version.
         crate::overlay::vk::renderer_frame(&self.gpu.instance, self.gpu._physical, s.drawn, s.resolves, self.pipelines.len(), self.textures.len());
         let line = format!(
-            "frame {frame}: {} drawn, {} skipped (shader {}, other {}), {} no-op, {} resolves, {} pipelines, {} textures uploaded ({} on the GPU, {} hashed); {} submits, {} GPU fences, {} waits ({} for textures); ms: draws {:.1} (textures {:.1}: hash {:.1}, untile {:.1}) resolves {:.1} submits {:.1} waits {:.1}; of draws: sync {:.1} idx {:.1} consts {:.1} set1 {:.1} record {:.1}; watch: {} clean, protect {:.2} ms, faults {}; {} set1 writes; gpu {:.1}",
+            "frame {frame}: {} drawn, {} skipped (shader {}, other {}), {} no-op, {} resolves, {} pipelines, {} textures uploaded ({} on the GPU, {} hashed); {} submits, {} GPU fences, {} waits ({} for textures); ms: draws {:.1} (textures {:.1}: hash {:.1}, untile {:.1}) resolves {:.1} submits {:.1} waits {:.1}; of draws: sync {:.1} idx {:.1} consts {:.1} set1 {:.1} record {:.1}; watch: {} clean, protect {:.2} ms, faults {}; {} set1 writes; texture memo {} hits, {} lookups; blocks uploaded {:?}; gpu {:.1}",
             s.drawn,
             s.skipped_shader + s.skipped_other,
             s.skipped_shader,
@@ -2778,6 +3164,9 @@ impl Backend for Renderer {
             s.ns_protect as f64 / 1e6,
             watch::FAULTS.load(std::sync::atomic::Ordering::Relaxed) - self.faults_seen,
             s.set1_writes,
+            s.tex_memo_hits,
+            s.tex_lookups,
+            s.block_uploads,
             (self.overlay_timer.as_ref().map_or(0, |t| t.busy_ns) - self.gpu_ns_seen) as f64 / 1e6,
         );
         self.gpu_ns_seen = self.overlay_timer.as_ref().map_or(0, |t| t.busy_ns);
@@ -2850,6 +3239,9 @@ impl Drop for Renderer {
                 d.destroy_shader_module(m, None);
             }
             self.gs.destroy(d);
+            if let Some(c) = self.index_cache.take() {
+                c.destroy(d);
+            }
             if let Some(c) = self.resolve_cs.take() {
                 d.destroy_pipeline(c.pipeline, None);
                 d.destroy_shader_module(c.module, None);
@@ -2903,7 +3295,7 @@ impl Drop for Renderer {
             for b in self.in_flight.drain(..) {
                 self.batch_pools.extend(b.pools);
             }
-            for p in self.batch_pools.drain(..).chain(self.free_pools.drain(..)) {
+            for p in self.batch_pools.drain(..).chain(self.free_pools.drain(..)).chain(self.set1_pools.drain(..)) {
                 d.destroy_descriptor_pool(p, None);
             }
             d.destroy_descriptor_pool(self.static_pool, None);
@@ -2946,6 +3338,16 @@ pub fn create() -> Result<Box<Renderer>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_ranges_cover() {
+        assert!(covers((0, 256), (10, 20)));
+        assert!(covers((10, 20), (10, 20)));
+        assert!(covers((30, 40), (0, 0)));
+        assert!(!covers((10, 20), (9, 20)));
+        assert!(!covers((10, 20), (10, 21)));
+        assert!(!covers((0, 0), (5, 6)));
+    }
 
     #[test]
     fn aliased_colour_formats_share_storage() {

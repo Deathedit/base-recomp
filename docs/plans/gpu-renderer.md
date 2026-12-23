@@ -85,6 +85,30 @@ draws are counted and skipped, and resolves fill their destination with the last
   `ndc_scale/ndc_offset` map the Xenos viewport (VTE enables), window offset and the D3D9 half pixel
   (PA_SU_VTX_CNTL pix_center 0) into it, without a y flip. The scissor clamps to the real target. Sizing
   the viewport per target made depth pre-pass and colour pass disagree (see `docs/pitfalls.md`).
+- **Per-draw cost on the CP** (the CP, not the GPU, limits high frame rates):
+  - **Index cache** (`vk/index_cache.rs`): final index lists (endian, offset, restart, expanded
+    primitives) stay in a 64 MB buffer, keyed by everything those steps read, until the game writes
+    a page of their range (write tracking). D3D's ring and packet indices go through the upload ring;
+    a list whose range was written stays uncached for 300 frames. The index buffer is bound once per
+    command buffer. `RECOMP_INDEX_CACHE=0` off.
+  - **State skipping**: a draw binds and sets only what differs from the previous draw in the same
+    command buffer (forgotten at a new one and after the EDRAM load pass). `RECOMP_STATE_SKIP=0` off.
+  - **Constants** (`cp::ConstGens`, `cp::CONST_BLOCKS`): constant packets write straight into the
+    register file and bump a counter per block (floats, bools, fetch); an uploaded block is reused
+    while its counter holds. Only the float constants the draw's shaders read are uploaded
+    (`ShaderInfo::float_constants`, one range per shader; per-constant masks were slower).
+    `RECOMP_CONST_RANGES=0` uploads whole blocks; `RECOMP_CONST_POISON=1` fills the skipped
+    constants with NaN, so a shader reading one shows.
+  - **Memos**: the last draw's shaders and pipeline (`ShaderMemo`, borrowed, no `Arc` clones: a
+    locked instruction on the CP waits for its earlier write-combined stores), a texture's layout
+    and ranges per fetch constant, and the texture lookup itself within a frame (dropped by a
+    resolve over its ranges; `RECOMP_TEX_MEMO=0` off). IM_LOAD sources are watched, so a repeat
+    load with nothing written skips the byte compare.
+  - **Texture sets** (set 1) are keyed by the draw's textures and written with only those bindings
+    (descriptorBindingPartiallyBound; `RECOMP_PARTIAL_SET1=0` writes all 96). They come from pools
+    of their own and stay cached across batches; 4,096 cached sets retire them all with the batch
+    being recorded (`RECOMP_SET1_KEEP=0`: cleared at each submit).
+  - **PM4 reads** wrap by a compare, not a division per dword.
 - **Primitives.** Indices are converted on the CPU to u32 (offset, reset → 0xFFFFFFFF). Fans,
   polygons, quad lists/strips and line loops become lists; strips use primitive restart. Rectangle
   lists draw as triangle lists through `spirv::rect_list_geometry_shader(n)`, one per interpolator
@@ -102,8 +126,9 @@ draws are counted and skipped, and resolves fill their destination with the last
   16(_16(_16_16)) (+float), 32 floats, DXT1/2_3/4_5 → BC1-3, DXN → BC5, DXT3A → R8, DXT5A → BC4,
   CTX1 → RG8, 4:2:2 → RGBA8, 24_8(_FLOAT) → R32F. Sign mode 1 picks the SNORM host format; modes 2/3
   go to the shader (`FLAG_TEXTURE_SIGNS`). The fetch-constant swizzle becomes the image view's
-  component mapping. Set 1 holds 96 combined image samplers, with dummy images in unused slots or on
-  a dimension mismatch (logged once).
+  component mapping. Set 1 holds 96 combined image samplers; unused slots stay unwritten when the
+  device has descriptorBindingPartiallyBound, otherwise they hold dummy images, as does a dimension
+  mismatch (logged once).
 - **Resolves.** The rectangle comes from vertex fetch 0 (three screen-space corners, half pixel
   undone, top-left rule) and is **moved by the window offset**. That one rectangle is both the source
   in the render target and the destination relative to RB_COPY_DEST_BASE (with predicated tiling, D3D
@@ -126,6 +151,9 @@ draws are counted and skipped, and resolves fill their destination with the last
 - `RECOMP_DUMP_RESOLVES=dir[:frame[-last]]` (default frame 1800): the frame's draws and resolves in
   the log, and each resolve's source as `NNN_fmtF_WxH.pfm` + `.ppm`. Each dump waits for the GPU.
 - `RECOMP_TRACE_PREDICATION=frame`: every predicated PM4 packet of that frame with the bin mask/select.
+- Per-draw switches (each off restores the slower path, for bisecting): `RECOMP_INDEX_CACHE=0`,
+  `RECOMP_STATE_SKIP=0`, `RECOMP_TEX_MEMO=0`, `RECOMP_CONST_RANGES=0`, `RECOMP_PARTIAL_SET1=0`,
+  `RECOMP_SET1_KEEP=0`; `RECOMP_CONST_POISON=1` shows shaders reading constants outside their range.
 
 ## Reference numbers (first title, RTX 5080)
 A 3D race scene with ~1,600–2,600 draws and ~26 resolves a frame ran at 30 fps (the game's cap), with
@@ -133,7 +161,10 @@ A 3D race scene with ~1,600–2,600 draws and ~26 resolves a frame ran at 30 fps
 at 4.5 fps. Deferred fences and the cheaper draws (whole-dword index reads, constants compared and
 uploaded straight from the register file, set 1 keyed by its textures, FxHash maps, IM_LOAD reused
 by source address, the swap's untile a dword at a time) took the CP from 13.4 to 6.9 ms a frame at
-60 fps. Record your title's numbers in `docs/notes.md`.
+60 fps. At a 240 limit the per-draw work above (index cache, state skipping, constants by counter
+and range, memos, cached texture sets, PM4 wrap) took race frames from ~118 to ~237 frames/s, and
+the CP from 5.65 to ~1.7 ms a race frame; what's left there is the driver (~31%: descriptor binds,
+draws, pipeline binds) and PM4 decoding (~13%). Record your title's numbers in `docs/notes.md`.
 
 ## Write tracking (`gpu/watch.rs`)
 - Pages of a checked texture are made read-only in all three physical windows (take a generation
@@ -159,4 +190,4 @@ by source address, the swap's untile a dword at a time) took the CP from 13.4 to
   would get 0.
 - Depth resolves to non-32 bpp formats; alpha-to-mask, user clip planes, flat interpolation,
   memexport; point sprites never verified on screen.
-- Per-binding descriptor writes; pipeline creation on the CP thread (no `VkPipelineCache`).
+- Pipeline creation on the CP thread (no `VkPipelineCache`).

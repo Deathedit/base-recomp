@@ -27,16 +27,48 @@ pub fn hash_words(words: &[u32]) -> u64 {
 }
 
 /// The bound vertex and pixel shaders and every unique microcode seen.
+///
+/// Microcode lives for the whole run (every unique one is kept), so it's
+/// leaked and bound by plain reference: binding is a pointer store, not a
+/// reference count (a locked add and sub per IM_LOAD, which waited for the
+/// CP's earlier writes to write-combined memory: ~5% of the CP).
 #[derive(Default)]
 pub struct ShaderState {
-    pub vs: Option<Arc<Microcode>>,
-    pub ps: Option<Arc<Microcode>>,
-    known: HashMap<(u64, bool), Arc<Microcode>>,
+    pub vs: Option<&'static Microcode>,
+    pub ps: Option<&'static Microcode>,
+    known: HashMap<(u64, bool), &'static Microcode>,
     /// IM_LOAD sources by (guest address, dwords, pixel): the bytes last
     /// loaded from there and their microcode. A load whose bytes match
     /// skips the copy and the hash.
-    by_source: HashMap<(u32, u32, bool), (Vec<u8>, Arc<Microcode>)>,
+    by_source: HashMap<(u32, u32, bool), Source>,
+    /// Inline loads by a quick hash of the words (`load_words`): a match
+    /// whose words are equal skips the copy and the FNV hash.
+    by_quick: HashMap<(u64, bool), &'static Microcode>,
     pub loads: u64,
+}
+
+/// An IM_LOAD source's last bytes and microcode. With the page watch, its
+/// pages are closed once its bytes are read (`watch`, as for textures): a
+/// load with nothing written there since needs no byte compare.
+struct Source {
+    bytes: Vec<u8>,
+    microcode: &'static Microcode,
+    /// The watch generation the bytes were read at; 0 unwatched.
+    watched: u32,
+    /// Writes found that left the bytes as they were, in a row: after a
+    /// few, the source is compared every time instead (no protect calls).
+    same_writes: u8,
+}
+
+/// A fast hash of the dwords, for `ShaderState::by_quick` (checked against
+/// the words, so collisions only cost the slow path).
+fn quick_hash(words: &[u32]) -> u64 {
+    let mut h = words.len() as u64;
+    for c in words.chunks(2) {
+        let v = c[0] as u64 | (c.get(1).copied().unwrap_or(0) as u64) << 32;
+        h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h
 }
 
 fn dump_dir() -> Option<&'static PathBuf> {
@@ -68,9 +100,9 @@ impl ShaderState {
                     }
                 }
                 tracing::debug!("[gpu] new {} shader {hash:016x}, {} dwords", if pixel { "pixel" } else { "vertex" }, words.len());
-                Arc::new(Microcode { hash, stage, words })
-            })
-            .clone();
+                &*Box::leak(Box::new(Microcode { hash, stage, words }))
+            });
+        let m = *m;
         if pixel {
             self.ps = Some(m);
         } else {
@@ -78,14 +110,51 @@ impl ShaderState {
         }
     }
 
-    /// An IM_LOAD of `size` dwords at guest address `src` (big-endian).
-    pub fn load_from_memory(&mut self, ty: u32, src: u32, size: u32) {
+    /// An IM_LOAD_IMMEDIATE's dwords (host order).
+    pub fn load_words(&mut self, ty: u32, words: &[u32]) {
         let pixel = ty & 3 == 1;
+        let q = quick_hash(words);
+        if let Some(m) = self.by_quick.get(&(q, pixel))
+            && m.words == words
+        {
+            self.loads += 1;
+            let m = *m;
+            if pixel {
+                self.ps = Some(m);
+            } else {
+                self.vs = Some(m);
+            }
+            return;
+        }
+        self.load(ty, words.to_vec());
+        let m = if pixel { self.ps } else { self.vs }.unwrap();
+        self.by_quick.insert((q, pixel), m);
+    }
+
+    /// An IM_LOAD of `size` dwords at guest address `src`, physical
+    /// `physical` (big-endian).
+    pub fn load_from_memory(&mut self, ty: u32, src: u32, physical: u32, size: u32) {
+        let pixel = ty & 3 == 1;
+        let (start, end) = (physical & 0x1FFF_FFFF, (physical & 0x1FFF_FFFF) + size * 4);
         let bytes = unsafe { crate::memory::slice(src, size as usize * 4) };
-        if let Some((raw, m)) = self.by_source.get(&(src, size, pixel)) {
-            if raw.as_slice() == bytes {
+        if let Some(s) = self.by_source.get_mut(&(src, size, pixel)) {
+            let same = if s.watched != 0 && !super::watch::written_since(start, end, s.watched) {
+                true
+            } else if s.watched != 0 && s.same_writes < 3 {
+                // Written since: close the pages again before comparing.
+                let g = super::watch::snapshot();
+                super::watch::protect(start, end);
+                let same = s.bytes.as_slice() == bytes;
+                s.watched = g;
+                s.same_writes = if same { s.same_writes + 1 } else { 0 };
+                same
+            } else {
+                s.watched = 0;
+                s.bytes.as_slice() == bytes
+            };
+            if same {
                 self.loads += 1;
-                let m = Arc::clone(m);
+                let m = s.microcode;
                 if pixel {
                     self.ps = Some(m);
                 } else {
@@ -94,10 +163,17 @@ impl ShaderState {
                 return;
             }
         }
+        let watched = if super::watch::enabled() && size > 0 {
+            let g = super::watch::snapshot();
+            super::watch::protect(start, end);
+            g
+        } else {
+            0
+        };
         let words = bytes.chunks_exact(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect();
         self.load(ty, words);
-        let m = if pixel { self.ps.clone() } else { self.vs.clone() }.unwrap();
-        self.by_source.insert((src, size, pixel), (bytes.to_vec(), m));
+        let m = if pixel { self.ps } else { self.vs }.unwrap();
+        self.by_source.insert((src, size, pixel), Source { bytes: bytes.to_vec(), microcode: m, watched, same_writes: 0 });
     }
 
     pub fn unique(&self) -> usize {
