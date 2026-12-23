@@ -219,21 +219,28 @@ pub fn draw_stats(p: &mut Painter, l: &Layout, mode: StatsMode, corner: Corner, 
     // The frame graph: 55 bars, 0 to twice the target, a target line.
     let g = Rect::new(x0, y(40.0), inner, l.px(36.0));
     p.fill(g, Color::white(0.03));
-    let mut pitch = l.px(4.0);
-    if pitch * stats::GRAPH_BARS as f32 - 1.0 > inner {
-        pitch = ((inner + 1.0) / stats::GRAPH_BARS as f32).floor();
-    }
-    let times = stats::graph(stats::GRAPH_BARS);
-    let offset = stats::GRAPH_BARS - times.len();
+    // The bars span the graph's whole width at any scale: bar i covers
+    // [edge(i), edge(i + 1)) less a 1 px gap.
+    let n = stats::GRAPH_BARS;
+    let edge = |i: usize| (g.x + (g.w + 1.0) * i as f32 / n as f32).round();
+    let times = stats::graph(n);
+    let offset = n - times.len();
     for (i, &t) in times.iter().enumerate() {
         let h = (t / (2.0 * target_ms) * g.h).clamp(2.0, g.h).round();
         let c = if t > target_ms * 1.2 { WARN } else { ACCENT.alpha(0.75) };
-        p.fill(Rect::new(g.x + (offset + i) as f32 * pitch, g.bottom() - h, pitch - 1.0, h), c);
+        let (a, b) = (edge(offset + i), edge(offset + i + 1));
+        p.fill(Rect::new(a, g.bottom() - h, (b - a - 1.0).max(1.0), h), c);
     }
     let line_y = g.bottom() - l.px(18.0) - 1.0;
     p.fill(Rect::new(g.x, line_y, g.w, 1.0), ACCENT.alpha(0.5));
-    let lb = super::text::baseline(Font::Mono400, l.f(9.0), g.bottom() - l.px(19.0) - l.px(10.0), l.px(10.0));
-    p.text_right(g.right() - l.px(2.0), lb, Font::Mono400, l.f(9.0), 0.0, ACCENT.alpha(0.8), &format!("{target_ms:.1}"));
+    // The target label on a backing, readable over full-height bars.
+    let label = format!("{target_ms:.1}");
+    let (lt, lh) = (g.bottom() - l.px(19.0) - l.px(10.0), l.px(10.0));
+    let lw = p.measure(Font::Mono400, l.f(9.0), 0.0, &label);
+    let lx = g.right() - l.px(2.0);
+    p.fill(Rect::new(lx - lw - l.px(2.0), lt, lw + l.px(4.0), lh), PANEL);
+    let lb = super::text::baseline(Font::Mono400, l.f(9.0), lt, lh);
+    p.text_right(lx, lb, Font::Mono400, l.f(9.0), 0.0, ACCENT.alpha(0.8), &label);
     // Meters.
     p.fill(Rect::new(x0, y(86.0), inner, 1.0), Color::white(0.08));
     let pct = |a: u64, b: u64| if b > 0 { a as f32 / b as f32 * 100.0 } else { 0.0 };
@@ -273,7 +280,11 @@ pub fn draw_stats(p: &mut Painter, l: &Layout, mode: StatsMode, corner: Corner, 
         p.text_box(cx, top + l.px(20.0), l.px(14.0), Font::Sans400, l.f(11.0), 0.0, TEXT2, key);
     }
     let vk = v.vulkan.map_or("Vulkan".to_string(), |(a, b)| format!("Vulkan {a}.{b}"));
-    let foot = format!("{vk} · {}×{} · render scale 100%", l.width, l.height);
+    // The internal resolution > the window's.
+    let foot = match v.render_size {
+        Some((w, h)) => format!("{vk} · {w}×{h} > {}×{}", l.width, l.height),
+        None => format!("{vk} · {}×{}", l.width, l.height),
+    };
     p.text_box(x0, y(284.0), l.px(13.0), Font::Sans400, l.f(11.0), 0.0, TEXT3, &foot);
 }
 

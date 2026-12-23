@@ -55,6 +55,7 @@ pub fn mmio_write(index: u32, v: u32) {
 pub fn present(frame: Frame) {
     let n = FRAMES.fetch_add(1, Ordering::AcqRel) + 1;
     crate::overlay::on_present(n); // overlay hook: frame times
+    crate::overlay::stats::set_render_size(frame.width, frame.height); // and the internal resolution
     dump_frame(n, &frame);
     *LATEST.lock().unwrap() = Some((n, frame));
 }
