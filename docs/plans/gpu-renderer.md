@@ -1,9 +1,10 @@
 # The renderer: `crates/runtime/src/gpu/`
 
-> **Route:** the D3D mirror (`d3d-mirror.md`) is the default. This renderer still draws everything
-> (from PM4) until the mirror's step 6. With the mirror on, the EDRAM overlap/transfer machinery,
-> CPU resolve copies and CPU swap untiling below are the **fallback** (`RECOMP_D3D_MIRROR=0`), not
-> where a new title should spend its time.
+> **Route:** the D3D mirror (`d3d-mirror.md`) is the default; it isn't in the skeleton yet. Until
+> it's built this renderer draws everything from PM4. The EDRAM overlap/transfer machinery, CPU
+> resolve copies and CPU swap untiling below are bring-up code and the reference while the mirror is
+> built, not where a new title should spend its time; the first title deleted them once the mirror
+> covered draws, clears, resolves, fences and swaps (`d3d-mirror.md` steps 8-11).
 
 The host half of the draw path (contract: `gpu.md`, shader API: `crates/xenos/src/lib.rs`). The command
 processor (`cp.rs`) captures shaders and decodes draws, then hands every draw and resolve to a
@@ -83,7 +84,8 @@ draws are counted and skipped, and resolves fill their destination with the last
   the viewport per target made depth pre-pass and colour pass disagree (see `docs/pitfalls.md`).
 - **Primitives.** Indices are converted on the CPU to u32 (offset, reset → 0xFFFFFFFF). Fans,
   polygons, quad lists/strips and line loops become lists; strips use primitive restart. Rectangle
-  lists draw as triangle lists through `spirv::rect_list_geometry_shader`. Point lists draw as
+  lists draw as triangle lists through `spirv::rect_list_geometry_shader(n)`, one per interpolator
+  count (see `docs/pitfalls.md`, "AMD"). Point lists draw as
   sprites without a geometry shader (`i << 2 | corner`, `xenos::Options::vs_point_sprite`).
 - **Polygon offset**: PA_SU_POLY_OFFSET_* with the SC mode enables, as Vulkan depth bias (constant =
   offset × 2^24, slope = scale / 16; one bias for both faces).

@@ -38,6 +38,21 @@ same before assuming it does. Add new generic lessons here; title-specific detai
   modelled.
 - **Where:** `kernel/thread.rs` (thread start, `spawn_host_guest`), `docs/plans/abi.md`.
 
+### RUSTFLAGS replaces the config's flags
+- **Symptom:** a build that's slower, links with another linker, or (once register locals or other
+  codegen flags are in `.cargo/config.toml`) miscompiles the game.
+- **Cause:** `RUSTFLAGS` in the environment replaces every `rustflags` in `.cargo/config.toml`; it
+  doesn't add to them. Likewise a `[target.<triple>]` rustflags list replaces `[build]` rustflags for
+  that target, so the `[build]` list does nothing on Linux.
+- **Where:** never set `RUSTFLAGS`; put flags in the target section of `.cargo/config.toml`.
+
+### 16-byte reversal stays byte moves
+- **Symptom:** guest code heavy in vector loads and stores (`lvx`/`stvx`) is slow.
+- **Cause:** `[u8; 16]::reverse()` and byte-by-byte loops stay 16 single-byte moves at the guest
+  opt-level, and they block store forwarding. The first title gained 13% on its main thread with one
+  SSSE3 shuffle (`pshufb`) for the 16-byte and 8×16-bit swaps.
+- **Where:** `crates/abi/src/mem.rs`, `vmx.rs`. Check the hot helpers in `perf annotate`.
+
 ### Timebase rate
 - **Symptom:** the game runs too fast or too slow, or timeouts fire wrong.
 - **Cause:** `mftb` and `KeQueryPerformanceFrequency` must agree (49.875 MHz).
@@ -57,6 +72,10 @@ same before assuming it does. Add new generic lessons here; title-specific detai
   barrier indexed by the processor number at PCR+0x10C. If that number isn't the thread's affinity
   (ExCreateThread flags >> 24, KeSetAffinityThread), two workers share a slot and the barrier never
   completes. Interrupt callbacks must also write their cpu number to PCR+0x10C first.
+  Even when it completes, two XAudio workers spinning at that barrier took ~25% of the CPU on a
+  3-core host in the first title. A hook on the rendezvous function (it's xaudio.lib code, the same
+  in every XAudio title; find its address per title) that spins briefly and then yields gave 164 →
+  177 fps on 3 cores.
 - **Where:** `kernel/thread.rs` (`set_affinity`), `apu/`.
 
 ### Free disk space truncated to 32 bits
@@ -83,8 +102,11 @@ same before assuming it does. Add new generic lessons here; title-specific detai
 
 ### Achievements are unlocked through XMsgStartIORequest
 - **Symptom:** no achievement ever unlocks, and there's no XamUserWriteAchievements import.
-- **Cause:** XAPILIB's XUserWriteAchievements sends XGI message **0xB0025** via
-  `XMsgStartIORequest(0xFB, 0xB0025, {count, XUSER_ACHIEVEMENT*})`, entries `{user u32, id u32}`.
+- **Cause:** XAPILIB's XUserWriteAchievements sends XGI message **0xB0008** via
+  `XMsgStartIORequest(0xFB, 0xB0008, {count, XUSER_ACHIEVEMENT*})`, entries `{user u32, id u32}`.
+  **0xB0025 is XSessionWriteStats** (leaderboards), not achievements: listening on it means no unlock
+  from the game ever arrives (the first title shipped with that bug; found by reading the game's
+  XUserWriteAchievements wrapper).
 - **Where:** `xam.rs` message handler → `overlay::unlock_achievement`. The achievement list comes from
   the XDBF resource named after the title id. String tables are namespace 3, not 5 as some docs say.
 
@@ -202,6 +224,28 @@ same before assuming it does. Add new generic lessons here; title-specific detai
 - **Cause:** the window's and the renderer's devices were created concurrently.
 - **Where:** `gpu::VULKAN_INIT` serialises them.
 
+### AMD: Mesa's shader compiler divides by zero on rect lists
+- **Symptom:** SIGFPE inside RADV/ACO (the game dies at startup or at the first rect-list draw) on
+  RDNA 2-4, the Steam Deck included. NVIDIA is fine.
+- **Cause:** Mesa 26.3 sizes an NGG geometry-shader workgroup to fill the 64 KiB of LDS exactly when
+  the sizes divide, then counts the GS scratch twice: 4 bytes over, and ACO divides by zero. The
+  rect-list geometry shader passed all 16 interpolators (17 outputs), which hits it with 5 VS outputs.
+- **Where:** fixed: `vk/spirv.rs` builds one geometry shader per interpolator count, padding the
+  output counts that would fill LDS exactly (13-15 → 16, 16 → 22). Reproduce RADV compiles without
+  AMD hardware: build Mesa with `-Dtools=drm-shim`, then run with
+  `LD_PRELOAD=.../libamdgpu_noop_drm_shim.so AMDGPU_GPU_ID=gfx1201` (RDNA 4).
+
+### AMD: guest physical memory can't be imported
+- **Symptom:** on RADV the log says guest physical memory is "mirrored", menus run at ~15 fps,
+  resolves go through the CPU and MSAA is off.
+- **Cause:** amdgpu imports only anonymous memory as a host pointer (Mesa asks for
+  `AMDGPU_GEM_USERPTR_ANONONLY`), and the physical windows are a shared memfd, so
+  `VK_EXT_external_memory_host` fails.
+- **Where:** fixed: `vk/physical.rs`. With an AMD GPU present, a short-lived Vulkan device allocates
+  the 512 MiB as exportable host-cached memory before guest code runs, the platform maps its dma-buf
+  into the windows, and the renderer imports it. `RECOMP_PHYSICAL_DMABUF=0` off, `=1` on any driver
+  (testing on NVIDIA). Anything that mprotects the windows (write tracking) works on that mapping too.
+
 ### naga and texture/sampler bindings
 - **Symptom:** naga rejects host WGSL.
 - **Cause:** a texture and a sampler can't share a binding in WGSL.
@@ -218,7 +262,21 @@ same before assuming it does. Add new generic lessons here; title-specific detai
   register page (guest 0x7FEA1000) PROT_NONE. The SIGSEGV handler opens it and sets the trap flag, the
   instruction runs once, and the SIGTRAP handler turns the writes into commands and closes the page.
   This is Linux x86-64 only. `RECOMP_XMA_POLL=1` polls instead (slower, can miss writes).
+- **Limits of the trap:** while the page is open for the single step, another thread's store to it
+  goes through unseen (the first title had fewer locks than kicks until the trap was replaced). A
+  Windows build needs the same thing in a vectored exception handler. The first title replaced the
+  trap with hooks on XAudio's six HAL functions that write those registers, calling the decoder
+  directly: no page, no race, locks matched kicks. Their addresses are per title (xaudio.lib code,
+  find them by byte pattern or from the register writes). Do that once audio works.
 - **Where:** `apu/xma.rs`. Under gdb, use `RECOMP_XMA_POLL=1`.
+
+### Closing the window crashed in SDL's audio
+- **Symptom:** SIGSEGV or SIGABRT in `SDL_GetAudioStreamQueued` when the window closes (1 in 21
+  windowed exits in the first title).
+- **Cause:** dropping the window quits SDL, audio included, while the XAudio thread still asks its
+  stream how much is queued.
+- **Where:** fixed: `lib.rs` calls `apu::shutdown()` (destroys the stream under the lock the audio
+  thread uses) before the window drops. Anything else that holds SDL objects needs the same.
 
 ## Input and overlay
 

@@ -15,8 +15,9 @@ fn errno() -> i32 {
 
 /// Reserves `[GUEST_BASE, FUNC_TABLE_BASE + FUNC_TABLE_SIZE)` at its fixed
 /// address and maps it: ordinary memory below 0xA0000000, one 512 MiB memfd
-/// in each physical window (so writes through one show in the others), the
-/// function table zeroed, and the first 64 KiB closed.
+/// (or the GPU driver's dma-buf, `gpu::vk::physical`) in each physical
+/// window (so writes through one show in the others), the function table
+/// zeroed, and the first 64 KiB closed.
 pub fn reserve_address_space() -> Result<()> {
     let total = abi::FUNC_TABLE_BASE + abi::FUNC_TABLE_SIZE - abi::GUEST_BASE;
     unsafe {
@@ -41,14 +42,22 @@ pub fn reserve_address_space() -> Result<()> {
         if libc::mmap(host(0), PHYSICAL_WINDOWS[0] as usize, rw, anon, -1, 0) != host(0) {
             bail!("can't map guest memory below the physical windows (errno {})", errno());
         }
-        let fd = libc::memfd_create(c"recomp-physical".as_ptr(), libc::MFD_CLOEXEC);
-        if fd < 0 {
-            bail!("memfd_create failed (errno {})", errno());
-        }
-        if libc::ftruncate(fd, PHYSICAL_SIZE as libc::off_t) != 0 {
-            libc::close(fd);
-            bail!("ftruncate of the physical memfd failed (errno {})", errno());
-        }
+        // The GPU driver's own memory where it can't import a memfd (RADV,
+        // `gpu::vk::physical`), else a memfd.
+        let fd = match crate::gpu::vk::physical::allocate(PHYSICAL_SIZE) {
+            Some(fd) => std::os::fd::IntoRawFd::into_raw_fd(fd),
+            None => {
+                let fd = libc::memfd_create(c"recomp-physical".as_ptr(), libc::MFD_CLOEXEC);
+                if fd < 0 {
+                    bail!("memfd_create failed (errno {})", errno());
+                }
+                if libc::ftruncate(fd, PHYSICAL_SIZE as libc::off_t) != 0 {
+                    libc::close(fd);
+                    bail!("ftruncate of the physical memfd failed (errno {})", errno());
+                }
+                fd
+            }
+        };
         for w in PHYSICAL_WINDOWS {
             let p = host(w as u64);
             if libc::mmap(p, PHYSICAL_SIZE, rw, libc::MAP_SHARED | libc::MAP_FIXED, fd, 0) != p {

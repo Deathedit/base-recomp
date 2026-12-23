@@ -1,3 +1,5 @@
+# Used only by targets without their own section below: a [target.*] rustflags list replaces
+# this one, and RUSTFLAGS in the environment replaces both (docs/pitfalls.md).
 [build]
 rustflags = ["-C", "target-cpu=x86-64-v3"]
 

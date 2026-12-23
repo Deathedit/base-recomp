@@ -11,16 +11,24 @@ is the slow and hard path:
 
 The game's D3D knows what each of these *means*. The mirror hooks D3D functions and lets the host
 act on that meaning, one area at a time. Whatever isn't mirrored yet still goes through PM4, so the
-game runs at every step, and `RECOMP_D3D_MIRROR=0` must always turn the mirror off for comparison.
+game runs at every step.
+
+**PM4 is the bring-up path and the reference, not a route to keep.** While the mirror is being built,
+add a switch (`RECOMP_D3D_MIRROR=0`, then one per later step) and a check mode that runs both routes
+and compares them. The end state is **one native route**: the first title deleted the PM4 decoder,
+the EDRAM overlap and transfer code and every switch (~2,400 lines) once the mirror covered
+everything (step 11 below). Keep a tagged commit that still has both routes and the check mode, for
+telling a bug in the native route from an older one.
 
 **Consequence for a new title:** you still need the PM4 command processor and renderer for draws
 (until step 6), but don't sink time into EDRAM emulation features (overlap copies, transfers across
 formats, CPU resolves, CPU untile on swap). Get the draws right through PM4, then do the mirror steps
 below. Treat EDRAM emulation as the fallback path.
 
-**State of the skeleton:** the mirror isn't in this repository yet. It was built for the first title
-after the skeleton was made. This document is the design and the order to build it in; the pieces to
-write are listed under each step.
+**State of the skeleton:** the mirror isn't in this repository yet: no `d3d/` module and no
+`RECOMP_D3D_MIRROR` switch exist until you write them. It was built for the first title after the
+skeleton was made. This document is the design and the order to build it in; the pieces to write are
+listed under each step.
 
 ## Results on the first title (RTX 5080, a 3D race, ~2100 draws and ~26 resolves a frame)
 | | PM4 only | mirror steps 1-5 | + CP-side work (below) |
@@ -29,6 +37,10 @@ write are listed under each step.
 | command processor per frame | 6.9 ms | 5.8 ms | 3.3 ms |
 | frame rate with 120 asked | 60 | 110 | 120 (full speed) |
 | frame rate with 240 asked | - | 116 | 160-238 |
+
+Later, with the draws, clears, resolves, fences and swaps native (steps 8-11): 10-11% less CP time
+per draw and 6% less render-thread CPU than through PM4. Step 6 as a state copy gave nothing
+measurable (below).
 
 Frames stayed byte-identical to the mirror off at every step (checked as described under
 "Checking a change").
@@ -91,6 +103,8 @@ Several steps need to know whether the CPU wrote a guest range since some point.
 - GPU writes (resolves, fence writes) mark pages without changing protection.
 - Kernel file reads into guest memory go through a host buffer: `read()` into a protected page fails
   with EFAULT instead of faulting.
+- On AMD the physical windows map the GPU driver's dma-buf instead of a memfd (`gpu/vk/physical.rs`,
+  `docs/pitfalls.md` "AMD"). mprotect works on that mapping the same way; protect all windows.
 - `written_since(start, end, generation)` answers "did anyone write this since then".
 - A range rewritten at several checks in a row (streamed or animated textures) goes back to hashing
   for a while, so it doesn't fault every frame.
@@ -116,10 +130,61 @@ This also makes texture checks nearly free: the first title's per-frame texture 
 5. **Short idle.** The BlockUntilIdle hook kicks D3D's buffer off, then waits until the command
    processor has *read* the commands (`gpu::wait_consumed`), not until the GPU has drawn them.
    `RECOMP_D3D_FULL_IDLE=1` waits as D3D does. See "What the short idle relies on".
-6. **Draws from the device state** instead of PM4 (the SetPending_* path, the ring and the CP's
-   decoding). Not done on the first title; it's the remaining CP cost.
-7. **BeginTiling/EndTiling as one full-size pass** instead of predicated tiles. Not done on the
-   first title.
+6. **Device state copied natively** (the SetPending_* helpers in Rust, still writing PM4). Done on
+   the first title, checked with a compare mode (0 differences in 25 M flushes), and **no fps gain**:
+   the helpers left the render thread's profile, but the frame was limited by the CP's draw work and
+   D3D's fence spin, not the state copy. Skip it; go to step 8, which replaces it.
+7. **BeginTiling/EndTiling as one full-size pass** instead of predicated tiles. In the first title's
+   tiled scenes: draws per frame 835 → 393, CP 2.3-3.3 → 0.9-1.6 ms, and at 2x and up the tiled
+   scene renders at the chosen scale (each band had resolved to an offset into the texture, which
+   loads at 1x). Pixels match in the first band; other bands differ by float rounding of the moved
+   vertices. The target grows to the full height.
+
+### Draws without PM4 (steps 8-11)
+Nothing outside D3D's own functions writes GPU commands (check: search the generated code for ring
+pushes and type-3 headers), so D3D's hooks can hand the host records instead of packets. Build each
+step behind a switch with a **check mode**: run our version, undo it, let D3D run, and compare the
+registers, shaders, draw packets and D3D's objects. Count every difference; don't move on until it's 0
+over millions of draws on several routes (attract, story, free roam, high frame rates, MSAA).
+8. **Draws.** The Draw*/Begin*Vertices hooks do D3D's flush themselves: changed registers, shaders to
+   load and the draw go into a record in host memory, with a two-dword marker in D3D's ring that keeps
+   the order with what is still PM4. Rewrite the shader flush in Rust; D3D's own patch functions (vertex
+   declaration, pixel shader inputs) can still run. Cover clip planes, draws over 65,535 indices (split
+   as D3D does) and segment kick-offs.
+9. **Clears, resolves and tiled passes.** Rewrite Clear(F) and Resolve into one record each; drop the
+   cache/coherency packets the CP ignores. Keep a hub's worker-queue tiled pass in the normal ring as
+   one tile (step 7).
+10. **Fences, callbacks, waits and swaps** as records, and submits hand over the records instead of the
+    ring's write pointer. Now the CP decodes no PM4.
+11. **One route.** Delete the PM4 decoder, the ring reader, `vk/edram.rs` and the switches. The
+    renderer keeps its own typed state (targets, blend, depth, viewport...), decoded once when a
+    record changes it, instead of decoding a 0x5000-register file every draw. D3D's ring stays: D3D
+    hands out vertex memory from it and kicks off by how full it is (a record moves its pointer on, so a
+    kick-off always has something to hand over).
+
+Found on the way (each would hit any title):
+- **Ring wrap hang.** With few commands in D3D's ring, vertex allocations that wrapped to its start can
+  catch up with the GPU's last reported position, and D3D waits forever. Start the ring over early once
+  wrapped data passes a limit (128 KB in the first title).
+- **Record buffer looks full forever** if `kick` compares the reader with a write position from before
+  its own kick-offs (which add records). Compare with the position after; log an error after 2 s
+  without room instead of spinning silently.
+- **Fence loss.** Allocating vertex memory inside a clear's or resolve's record can kick off and set a
+  fence while the record is half written. Allocate first, then write the record.
+- **SetShaderGPRAllocation** draws rectangles (24 per call in the first title, twice a frame) with zero
+  corners, no colour mask and no depth: they show nothing. Keep only the setting.
+- **Partial resolves must not make lazy ranges eager** (step 3): a resolve over part of its
+  destination copies the lazy range it touches once; only a CPU read makes it eager. Otherwise reused
+  resolve memory gets copied over PCIe every frame (first title: ~0.8 ms a frame at 2x, 174-201 →
+  204-209 fps).
+- **Two frames in flight.** D3D's StartNewSegment blocks on the Present it just issued, so the GPU
+  idles while the game records the next frame. Hook BlockOnFence so that wait is on the Present before
+  it (first title: GPU idle 0.9 → 0.35 ms a frame, +3-9% fps at 2x).
+- **Size render targets by the game's surfaces.** Without EDRAM aliasing a target sized "rows below
+  its base" can be 4096 rows. Record the tallest surface CreateSurface makes at each placement and
+  use that (first title: race targets 823 → 308 MiB).
+- **Not covered by the first title:** draws while D3D records a command buffer, and passes of several
+  tiles. Count them as lost with one error in the log, so a title that uses them shows it at once.
 
 ## What the short idle relies on
 Once the CP has caught up, the GPU still reads vertex buffers straight from guest memory (indices,
@@ -139,9 +204,11 @@ whose pages were written.
   only the story did.
 
 ## Checking a change
-- **Make runs repeatable.** A switch that makes guest time advance a fixed 1/60 s per Swap
-  (`RECOMP_FRAME_CLOCK=1` in the first title, built with the mirror) keeps the game's random state
-  far more independent of host speed, so most runs dump the same frames. Loading still runs in real
+- **Make runs repeatable.** A switch that makes guest time advance a fixed 1/60 s per Swap keeps the
+  game's random state
+  far more independent of host speed, so most runs dump the same frames. It isn't in the skeleton:
+  write it as `RECOMP_FRAME_CLOCK=1` (KeQueryPerformanceCounter, the tick count and the system time
+  advance per VdSwap instead of with the host clock). Loading still runs in real
   time, so a cutscene or race can start a frame earlier or later, and attract modes may pick random
   variants (the first title's race picked one of two colour filters per run).
 - **Compare against two reference runs** with the mirror off before blaming a change. Compare

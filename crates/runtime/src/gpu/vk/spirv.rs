@@ -2,7 +2,8 @@
 //! three vertices of a rectangle in, a four-vertex strip out. The corner
 //! with the right angle is the one opposite the longest edge (in screen xy);
 //! the fourth vertex is the sum of the diagonal's ends minus that corner,
-//! for the position and all 16 interpolators (WGSL has no geometry stage).
+//! for the position and the draw's interpolators (WGSL has no geometry
+//! stage). One shader per interpolator count (`rect_list_geometry_shader`).
 
 struct Builder {
     words: Vec<u32>,
@@ -64,10 +65,33 @@ mod op {
     pub const END_PRIMITIVE: u32 = 219;
 }
 
-/// Number of interpolators passed through (`@location(0..16)`).
+/// Most interpolators passed through (`@location(0..16)`).
 pub const INTERPOLATORS: u32 = 16;
 
-pub fn rect_list_geometry_shader() -> Vec<u32> {
+/// Outputs (position included) of the shader for `interpolators`: one each,
+/// padded where Mesa 26.3's NGG sizing would overflow LDS. RADV sizes an
+/// NGG GS workgroup to fill the 64 KiB exactly when the per-primitive size
+/// divides what's left, and then counts the GS's LDS scratch twice: 4 bytes
+/// over, and ACO divides by zero (`docs/pitfalls.md`, "AMD"). With these output
+/// counts, and at most position + n VS outputs in the ring (all the GS
+/// reads), no size fills it exactly on RDNA 2 to 4, wave32 or wave64 (a
+/// model of `ac_ngg_compute_subgroup_info`); 17 outputs, as before, do with
+/// 5 VS outputs.
+pub fn rect_list_outputs(interpolators: u32) -> u32 {
+    match interpolators.min(INTERPOLATORS) {
+        n @ 0..=12 => n + 1,
+        13..=15 => 16,
+        _ => 22,
+    }
+}
+
+/// The shader for draws with `interpolators` (1-16) interpolators, passing
+/// `@location(0..interpolators)` and the position; any outputs beyond those
+/// (`rect_list_outputs`) are copies of the position at the next locations,
+/// which no pixel shader reads.
+pub fn rect_list_geometry_shader(interpolators: u32) -> Vec<u32> {
+    let interpolators = interpolators.clamp(1, INTERPOLATORS);
+    let padding = (rect_list_outputs(interpolators) - 1 - interpolators) as usize;
     let mut b = Builder { words: Vec::new(), next: 0 };
     let t_void = b.id();
     let t_fn = b.id();
@@ -84,9 +108,9 @@ pub fn rect_list_geometry_shader() -> Vec<u32> {
     let t_p_in_v4 = b.id();
     let t_p_out_v4 = b.id();
     let c_i = [b.id(), b.id(), b.id()];
-    let n = INTERPOLATORS as usize + 1; // position + interpolators
+    let n = interpolators as usize + 1; // position + interpolators
     let ins: Vec<u32> = (0..n).map(|_| b.id()).collect();
-    let outs: Vec<u32> = (0..n).map(|_| b.id()).collect();
+    let outs: Vec<u32> = (0..n + padding).map(|_| b.id()).collect();
     let main = b.id();
 
     b.op(op::CAPABILITY, &[1]); // Shader
@@ -105,6 +129,8 @@ pub fn rect_list_geometry_shader() -> Vec<u32> {
     b.op(op::DECORATE, &[outs[0], 11, 0]);
     for i in 1..n {
         b.op(op::DECORATE, &[ins[i], 30, i as u32 - 1]); // Location
+    }
+    for i in 1..n + padding {
         b.op(op::DECORATE, &[outs[i], 30, i as u32 - 1]);
     }
     b.op(op::TYPE_VOID, &[t_void]);
@@ -213,6 +239,9 @@ pub fn rect_list_geometry_shader() -> Vec<u32> {
         for at in 0..n {
             b.op(op::STORE, &[outs[at], strip[at][k]]);
         }
+        for o in &outs[n..] {
+            b.op(op::STORE, &[*o, strip[0][k]]);
+        }
         b.op(op::EMIT_VERTEX, &[]);
     }
     b.op(op::END_PRIMITIVE, &[]);
@@ -228,17 +257,28 @@ pub fn rect_list_geometry_shader() -> Vec<u32> {
 mod tests {
     #[test]
     fn geometry_shader_header_and_bound() {
-        let w = super::rect_list_geometry_shader();
-        assert_eq!(w[0], 0x0723_0203);
-        // Every instruction's word count walks exactly to the end, and no
-        // result id reaches the bound.
-        let mut i = 5;
-        while i < w.len() {
-            let n = (w[i] >> 16) as usize;
-            assert!(n > 0);
-            i += n;
+        for count in 1..=16 {
+            let w = super::rect_list_geometry_shader(count);
+            assert_eq!(w[0], 0x0723_0203);
+            // Every instruction's word count walks exactly to the end, and no
+            // result id reaches the bound.
+            let mut i = 5;
+            while i < w.len() {
+                let n = (w[i] >> 16) as usize;
+                assert!(n > 0);
+                i += n;
+            }
+            assert_eq!(i, w.len());
+            assert!(w[3] > 20);
         }
-        assert_eq!(i, w.len());
-        assert!(w[3] > 100);
+    }
+
+    #[test]
+    fn outputs_avoid_the_overflowing_counts() {
+        for count in 1..=16 {
+            let k = super::rect_list_outputs(count);
+            assert!(k > count, "{count}: {k}");
+            assert!(![9, 14, 15, 17, 18, 19, 20, 21, 25].contains(&k) || (k == 9 && count == 8), "{count}: {k}");
+        }
     }
 }

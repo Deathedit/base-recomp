@@ -34,7 +34,10 @@ input, saves, overlay). The game is in `game/` (never committed).
   makes testing faster.
 - **Graphics: the D3D mirror is the default route** (`docs/plans/d3d-mirror.md`). Hook the game's
   D3D and act on what it means (surfaces, resolves, swap, idle) instead of emulating EDRAM and the
-  GPU's timing from PM4. Keep `RECOMP_D3D_MIRROR=0` working as the fallback and comparison.
+  GPU's timing from PM4. PM4 is the bring-up path and the reference: while the mirror is being
+  built, keep a switch and a check mode that compares the two routes; once the mirror covers
+  everything, delete PM4 and EDRAM emulation for one native route (keep a commit with both). The
+  mirror isn't in the skeleton yet: `d3d/` and its switches are yours to write.
   Only use the XDK for names, addresses and structure offsets; never copy its code or headers.
 - In a worktree whose `generated/` entries are symlinks to main's, **delete those symlinks before
   regenerating**, or `xrecomp` writes into main's copy.

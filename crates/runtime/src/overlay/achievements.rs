@@ -1,5 +1,5 @@
 //! The title's achievements (from the XEX's XDBF resource), the unlocks
-//! (from XUserWriteAchievements, XAM message 0xB0025), persisted per
+//! (from XUserWriteAchievements, XGI message 0xB0008), persisted per
 //! profile in `<user>/achievements/<XUID>.toml`, and the toast queue.
 
 use serde::{Deserialize, Serialize};

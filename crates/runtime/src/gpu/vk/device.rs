@@ -18,6 +18,9 @@ pub struct Gpu {
     pub d24s8: vk::Format,
     memory: vk::PhysicalDeviceMemoryProperties,
     host_memory: Option<(ash::ext::external_memory_host::Device, u64)>,
+    /// Guest physical memory is the driver's dma-buf (`vk::physical`), and
+    /// its import extensions are on.
+    physical_dmabuf: bool,
 }
 
 pub const PHYSICAL_SIZE: u64 = 512 << 20;
@@ -39,29 +42,22 @@ impl Gpu {
                 info = info.enabled_layer_names(&layers);
             }
             let instance = entry.create_instance(&info, None).context("vkCreateInstance (renderer)")?;
-            let mut chosen = None;
-            for pd in instance.enumerate_physical_devices()? {
-                let props = instance.get_physical_device_properties(pd);
-                if props.api_version < vk::make_api_version(0, 1, 3, 0) {
-                    continue;
-                }
-                let families = instance.get_physical_device_queue_family_properties(pd);
-                let Some(f) = families.iter().position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)) else {
-                    continue;
-                };
-                let discrete = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
-                if chosen.is_none() || discrete {
-                    chosen = Some((pd, f as u32, props));
-                }
-            }
-            let (physical, family, props) = chosen.ok_or_else(|| anyhow!("no Vulkan 1.3 device with a graphics queue"))?;
+            let (physical, family, props) = choose_physical(&instance)?;
             let name = CStr::from_ptr(props.device_name.as_ptr()).to_string_lossy().into_owned();
             let exts = instance.enumerate_device_extension_properties(physical)?;
             let has = |n: &CStr| exts.iter().any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == n);
-            let host_ext = has(ash::ext::external_memory_host::NAME) && std::env::var("RECOMP_NO_HOST_IMPORT").is_err();
+            // Guest physical memory from the driver (`vk::physical`): imported
+            // as the dma-buf it is, not as a host pointer.
+            let physical_fd = super::physical::renderer_fd()
+                .filter(|_| has(ash::khr::external_memory_fd::NAME) && has(ash::ext::external_memory_dma_buf::NAME));
+            let host_ext = physical_fd.is_none() && has(ash::ext::external_memory_host::NAME) && std::env::var("RECOMP_NO_HOST_IMPORT").is_err();
             let mut dev_exts = Vec::new();
             if host_ext {
                 dev_exts.push(ash::ext::external_memory_host::NAME.as_ptr());
+            }
+            if physical_fd.is_some() {
+                dev_exts.push(ash::khr::external_memory_fd::NAME.as_ptr());
+                dev_exts.push(ash::ext::external_memory_dma_buf::NAME.as_ptr());
             }
             let supported = instance.get_physical_device_features(physical);
             let features = vk::PhysicalDeviceFeatures::default()
@@ -120,6 +116,7 @@ impl Gpu {
                 d24s8,
                 memory,
                 host_memory,
+                physical_dmabuf: physical_fd.is_some(),
             })
         }
     }
@@ -194,6 +191,17 @@ impl Gpu {
     /// host-visible mirror (returned mapped).
     pub fn physical_memory_buffer(&self) -> Result<(vk::Buffer, vk::DeviceMemory, bool, *mut u8)> {
         let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        if self.physical_dmabuf
+            && let Some(fd) = super::physical::renderer_fd()
+        {
+            match unsafe { super::physical::import(&self.instance, &self.device, &self.memory, fd, PHYSICAL_SIZE, usage) } {
+                Ok((b, m)) => {
+                    tracing::info!("[vk] guest physical memory is the driver's own (a dma-buf), imported");
+                    return Ok((b, m, true, std::ptr::null_mut()));
+                }
+                Err(e) => tracing::warn!("[vk] importing guest physical memory (dma-buf) failed ({e:#}); using a mirror"),
+            }
+        }
         if let Some((ext, align)) = &self.host_memory {
             let ptr = (abi::GUEST_BASE + 0xA000_0000) as *mut std::ffi::c_void;
             match unsafe { self.import_host(ext, *align, ptr, usage) } {
@@ -394,4 +402,35 @@ impl Drop for Gpu {
             self.instance.destroy_instance(None);
         }
     }
+}
+
+/// The renderer's GPU: the last discrete one, else the first, with Vulkan
+/// 1.3 and a graphics and compute queue family (returned with it).
+pub(super) fn choose_physical(instance: &ash::Instance) -> Result<(vk::PhysicalDevice, u32, vk::PhysicalDeviceProperties)> {
+    let mut chosen = None;
+    unsafe {
+        for pd in instance.enumerate_physical_devices()? {
+            let props = instance.get_physical_device_properties(pd);
+            if props.api_version < vk::make_api_version(0, 1, 3, 0) {
+                continue;
+            }
+            let families = instance.get_physical_device_queue_family_properties(pd);
+            let Some(f) = families.iter().position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)) else {
+                continue;
+            };
+            let discrete = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
+            if chosen.is_none() || discrete {
+                chosen = Some((pd, f as u32, props));
+            }
+        }
+    }
+    chosen.ok_or_else(|| anyhow!("no Vulkan 1.3 device with a graphics queue"))
+}
+
+/// A physical device's driver (Vulkan 1.2).
+pub(super) fn driver_id(instance: &ash::Instance, physical: vk::PhysicalDevice) -> vk::DriverId {
+    let mut dp = vk::PhysicalDeviceDriverProperties::default();
+    let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut dp);
+    unsafe { instance.get_physical_device_properties2(physical, &mut p2) };
+    dp.driver_id
 }

@@ -46,17 +46,19 @@ idle wait follow what the game's D3D means.
 - [ ] Write tracking (`gpu/watch.rs`): textures checked by page writes instead of hashing
 - [ ] Mirror steps 2-5: surfaces as independent images, resolves kept on the GPU, swap untiled on
       the GPU, short idle (with the hazard check run on several routes); frames byte-identical to
-      `RECOMP_D3D_MIRROR=0`
+      the PM4 route (behind a `RECOMP_D3D_MIRROR` switch you add with step 1)
 - [ ] Performance: target frame rate in the heaviest scene (record draws/frame, GPU ms, CP ms, CPU
       waits); then the CP's own cost (index cache, redundant state, allocations)
-- [ ] Mirror steps 6-7 (draws from the device state, tiling as one pass) if the CP still limits
+- [ ] Mirror step 7 (tiling as one pass); skip step 6 (no gain on the first title)
+- [ ] Draws without PM4 (mirror steps 8-10), each with a check mode at 0 differences
+- [ ] One native route (step 11): delete the PM4 decoder, EDRAM emulation and the switches
 
 ## 5. Renderer correctness
 - [ ] New formats and features the title uses (check the "Left" list in `docs/plans/gpu-renderer.md`)
 - [ ] Post-processing chain matches reference footage (resolve dumps, compare against video)
 - [ ] MSAA, predicated tiling, depth pre-pass/flicker checked in play
-- [ ] With `RECOMP_D3D_MIRROR=0` (fallback path): EDRAM overlaps and transfers, only if a pass
-      really reads another surface's EDRAM leftovers
+- [ ] EDRAM overlaps and transfers only if a pass really reads another surface's EDRAM leftovers
+      (none did in the first title)
 
 ## 6. Input, audio, saves
 - [ ] Pads (hot-plug, rumble), keyboard; autopress scripts for the main menu paths

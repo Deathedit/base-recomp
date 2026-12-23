@@ -68,7 +68,7 @@ waiting. Toasts draw above the panel.
   (`XACH` rows of 0x24 bytes: id, name/description/unachieved string ids, image id, gamerscore,
   flags; bit 3 of flags = shown before it's earned), namespace 2 the PNG images, namespace 3 the
   string tables per locale (`XSTR`). Names may end in `\n` (trim them).
-- Unlocks: XAPILIB's XUserWriteAchievements sends XGI message **0xB0025** through
+- Unlocks: XAPILIB's XUserWriteAchievements sends XGI message **0xB0008** through
   `XMsgStartIORequest(0xFB, …)` with `{count, XUSER_ACHIEVEMENT*}` (`{user index, id}` each). Titles
   may also import XamUserWriteAchievements; handle both. `xam.rs` hands each id to
   `overlay::unlock_achievement`.

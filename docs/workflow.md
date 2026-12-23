@@ -83,6 +83,20 @@ nix-shell --run 'target/release/xrun game --headless --seconds 60 --log-dir buil
   run or for a frame range. `--break-import NAME` stops at that import with a backtrace.
 - With `--symbols`, backtraces print `sub_` names.
 
+### Measuring
+- Check that nothing else uses the GPU or CPU first (`nvidia-smi`, `top`): a game in the background
+  makes every number wrong.
+- Compare **interleaved** runs (A, B, A, B, A, B), at least three each, not one of each.
+- Measure **frame by frame** (per-frame times, percentiles, the share of frames at the target), not
+  span averages: loading and the slow frames at a scene's end hide in averages.
+- Per-thread CPU: `/proc/<pid>/task/*/stat`, or `perf record -t <tid>`. `taskset -c 0-2` makes a
+  run CPU-bound when the GPU is too fast to show a CPU change.
+- Picture checks: byte-compare only frames that are deterministic run to run (menus, with the
+  frame clock if you have one). Races and attract modes vary with timing; check those by eye and by
+  histogram, and against two reference runs.
+- Don't build while a timing or picture run is going.
+- To bisect a miscompile: `-C llvm-args=-opt-bisect-limit=N` on the guest crate.
+
 ### Scripted input (autopress)
 `--autopress` with `RECOMP_AUTOPRESS_SEQ=@scripts/autopress/<name>.txt` (or an inline list) presses
 one step every 90 presented frames, starting at frame 150. The last step repeats. A step is held for
@@ -162,6 +176,7 @@ nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --h
 | `RECOMP_DUMP_FRAMES`, `RECOMP_DUMP_WINDOW` | frame dumps (above) |
 | `RECOMP_DUMP_RESOLVES`, `RECOMP_DUMP_SHADERS`, `RECOMP_LOG_DRAWS`, `RECOMP_TRACE_PREDICATION` | GPU traces |
 | `RECOMP_VK_VALIDATION` | validation layer |
+| `RECOMP_PHYSICAL_DMABUF=0/1` | guest physical memory from the GPU driver: default on RADV only; `0` off, `1` on any driver (`vk/physical.rs`) |
 | `RECOMP_MSAA=0`, `RECOMP_NO_EDRAM_SYNC`, `RECOMP_NO_EDRAM_TRANSFER`, `RECOMP_CPU_RESOLVE`, `RECOMP_NO_HOST_IMPORT`, `RECOMP_NO_RENDERER`, `RECOMP_TEST_SHADERS`, `RECOMP_TEST_COLOR` | renderer fallbacks / bisecting |
 | `RECOMP_AUTOPRESS_SEQ`, `RECOMP_AUTOPRESS_PERIOD`, `RECOMP_AUTOPRESS_UNTIL` | scripted input |
 | `RECOMP_LOG_PAD` | pad mapping, button changes, Back+Start progress |

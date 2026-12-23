@@ -16,6 +16,7 @@
 mod debug;
 mod device;
 mod edram;
+pub mod physical;
 pub mod host_shaders;
 pub mod spirv;
 
@@ -156,6 +157,41 @@ enum ShaderId {
     Test,
     TestTextured,
     Xenos(u64, xenos::Options),
+}
+
+/// The rect-list geometry shaders, one per interpolator count
+/// (`spirv::rect_list_geometry_shader`; index = count, 0 unused).
+#[derive(Clone, Copy)]
+struct RectGs([vk::ShaderModule; 17]);
+
+impl RectGs {
+    fn new(gpu: &device::Gpu) -> Result<RectGs> {
+        let mut m = [vk::ShaderModule::null(); 17];
+        for (count, slot) in m.iter_mut().enumerate().skip(1) {
+            *slot = gpu.shader_module(&spirv::rect_list_geometry_shader(count as u32))?;
+        }
+        Ok(RectGs(m))
+    }
+
+    /// The shader for draws with `count` interpolators.
+    fn for_count(&self, count: u8) -> vk::ShaderModule {
+        self.0[count.clamp(1, 16) as usize]
+    }
+
+    /// The shader for draws with the vertex shader `vs` (all 16
+    /// interpolators for the test shaders).
+    fn for_vs(&self, vs: ShaderId) -> vk::ShaderModule {
+        match vs {
+            ShaderId::Xenos(_, o) => self.for_count(o.interpolator_count),
+            _ => self.for_count(16),
+        }
+    }
+
+    unsafe fn destroy(&self, d: &ash::Device) {
+        for m in &self.0[1..] {
+            unsafe { d.destroy_shader_module(*m, None) };
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -356,7 +392,7 @@ pub struct Renderer {
     set1_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     set0: vk::DescriptorSet,
-    gs: vk::ShaderModule,
+    gs: RectGs,
     /// RECOMP_TEST_SHADERS: clear VS/PS, textured VS/PS.
     test_modules: Option<[vk::ShaderModule; 4]>,
     translations: TranslationCache,
@@ -725,7 +761,7 @@ impl Renderer {
             }
             d.update_descriptor_sets(&writes, &[]);
 
-            let gs = gpu.shader_module(&spirv::rect_list_geometry_shader())?;
+            let gs = RectGs::new(&gpu)?;
             let test_modules = if std::env::var("RECOMP_TEST_SHADERS").is_ok_and(|v| v != "0") {
                 let vs = gpu.shader_module(&host_shaders::test_vs()?)?;
                 let ps = gpu.shader_module(&host_shaders::test_ps()?)?;
@@ -842,7 +878,7 @@ impl Renderer {
                 "[vk] renderer on {}: resolves {}; guest physical memory {}; MSAA {}",
                 gpu.name,
                 if resolve_cs.is_some() { "by compute shader into guest memory" } else { "read back and converted on the CPU" },
-                if imported { "imported with VK_EXT_external_memory_host (zero copy)" } else { "mirrored in a host-visible buffer (ranges copied per draw)" },
+                if imported { "imported (zero copy)" } else { "mirrored in a host-visible buffer (ranges copied per draw)" },
                 if msaa { "2x/4x targets multisampled" } else { "off (2x/4x targets drawn at 1x)" }
             );
             Ok(Renderer {
@@ -1289,7 +1325,7 @@ impl Renderer {
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(ps).name(c"main"),
         ];
         if key.topology == Topology::RectList {
-            stages.push(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::GEOMETRY).module(self.gs).name(c"main"));
+            stages.push(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::GEOMETRY).module(self.gs.for_vs(key.vs)).name(c"main"));
         }
         let (topology, restart) = match key.topology {
             Topology::PointList => (vk::PrimitiveTopology::POINT_LIST, false),
@@ -2632,7 +2668,7 @@ impl Drop for Renderer {
             for m in self.test_modules.take().into_iter().flatten() {
                 d.destroy_shader_module(m, None);
             }
-            d.destroy_shader_module(self.gs, None);
+            self.gs.destroy(d);
             if let Some(c) = self.resolve_cs.take() {
                 d.destroy_pipeline(c.pipeline, None);
                 d.destroy_shader_module(c.module, None);

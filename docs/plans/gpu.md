@@ -38,10 +38,14 @@ it or run it.
   if unwritten), position through `@builtin(position)` using the SystemConstants formula, and point
   size from the system constant. The PS reads interpolators r0..r(n-1) from `@location(i)` and writes
   oC0..oC3 at `@location(0..3)` and oDepth as frag_depth. Alpha test and kill → discard.
+  The rect-list geometry shader passes only the draw's `interpolator_count`, not all 16
+  (`spirv::rect_list_geometry_shader(n)`, one module per count): passing 16 crashes Mesa's shader
+  compiler on AMD (`docs/pitfalls.md`, "AMD").
 - **Physical memory on the GPU**: preferably the guest physical mapping (0xA0000000 window, 512 MiB,
   memfd MAP_SHARED) imported with VK_EXT_external_memory_host as one buffer (zero copy, and GPU
-  writes from resolves are visible to the CPU). Fallback: a device-local mirror the renderer updates
-  for the ranges a draw reads.
+  writes from resolves are visible to the CPU). On AMD (RADV) that import fails, so the windows map
+  the driver's own dma-buf instead and the renderer imports that (`vk/physical.rs`). Fallback: a
+  device-local mirror the renderer updates for the ranges a draw reads.
 
 ## SystemConstants (std140, 160 bytes)
 ndc scale/offset, alpha test, point size, target size, `flags`, `_pad` (free for host shaders;

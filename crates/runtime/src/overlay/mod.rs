@@ -166,7 +166,7 @@ pub fn set_achievements(list: Vec<Achievement>) {
     with(|o| o.achievements.set_list(list));
 }
 
-/// XUserWriteAchievements (XAM message 0xB0025) and the debug env.
+/// XUserWriteAchievements (XGI message 0xB0008) and the debug env.
 pub fn unlock_achievement(id: u16) {
     let now = now_ms();
     with(|o| o.achievements.unlock(id, now));
