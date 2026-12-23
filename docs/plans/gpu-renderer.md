@@ -40,8 +40,10 @@ draws are counted and skipped, and resolves fill their destination with the last
   semaphore. Each batch remembers its value, its descriptor pools and where it left the upload ring
   (256 MiB, circular), and they're reclaimed once the timeline passes it. D3D fences the CPU can see
   (EVENT_WRITE_SHD, the scratch write-back, MEM_WRITE, REG_TO_MEM, COND_WRITE's write, the RPTR
-  write-back) are recorded as `vkCmdUpdateBuffer` into the imported guest memory after a barrier, so
-  they land in order with the rendering. The CP kicks (submits without waiting) after each ring chunk
+  write-back) are written into the imported guest memory (`vkCmdUpdateBuffer`) **at the end of the
+  batch**, after one barrier, not where they occur: each one in place broke the render pass with two
+  full barriers (~600 a race frame in the first title: GPU 11.4 → 7.5 ms a frame). A fence that lands
+  later is still correct, and the CPU can't see it before the submit anyway. The CP kicks (submits without waiting) after each ring chunk
   and when a WAIT_REG_MEM first fails. The CPU only waits where it needs GPU results: a texture whose
   range a pending resolve writes (when the GPU path can't take it), CPU readback resolves, INTERRUPT,
   COND_WRITE polling memory, and XE_SWAP.
@@ -128,7 +130,10 @@ draws are counted and skipped, and resolves fill their destination with the last
 ## Reference numbers (first title, RTX 5080)
 A 3D race scene with ~1,600–2,600 draws and ~26 resolves a frame ran at 30 fps (the game's cap), with
 4–6 submits, 0 CPU waits and ~11–13 ms of CP time a frame. Before the fence/shadow/untile work it ran
-at 4.5 fps. Record your title's numbers in `docs/notes.md`.
+at 4.5 fps. Deferred fences and the cheaper draws (whole-dword index reads, constants compared and
+uploaded straight from the register file, set 1 keyed by its textures, FxHash maps, IM_LOAD reused
+by source address, the swap's untile a dword at a time) took the CP from 13.4 to 6.9 ms a frame at
+60 fps. Record your title's numbers in `docs/notes.md`.
 
 ## Write tracking (`gpu/watch.rs`)
 - Pages of a checked texture are made read-only in all three physical windows (take a generation

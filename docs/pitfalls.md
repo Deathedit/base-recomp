@@ -238,6 +238,13 @@ same before assuming it does. Add new generic lessons here; title-specific detai
 - **Where:** `kernel/file.rs` reads through a host buffer and copies. Any new import that has the
   kernel write guest memory directly needs the same, or `watch::` opening the range first.
 
+### A log write stalled the command processor
+- **Symptom:** a dropped frame every ~30 s at 60 fps and up, with nothing in the frame's work.
+- **Cause:** the CP logs a line per frame; a `write()` into a log page under writeback blocked it
+  ~22 ms.
+- **Where:** fixed: `log.rs` buffers file lines in memory and a `log` thread writes them every 50 ms
+  (`log::flush` at once). Keep file I/O off the CP, render and audio threads in new code too.
+
 ### Two Vulkan devices created at once
 - **Symptom:** a segfault inside the driver at startup.
 - **Cause:** the window's and the renderer's devices were created concurrently.

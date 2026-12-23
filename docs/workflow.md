@@ -176,6 +176,7 @@ nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --h
 | `RECOMP_XEX` | tests: path to a real `default.xex` (tests skip without it) |
 | `RECOMP_DUMP_FRAMES`, `RECOMP_DUMP_WINDOW` | frame dumps (above) |
 | `RECOMP_DUMP_RESOLVES`, `RECOMP_DUMP_SHADERS`, `RECOMP_LOG_DRAWS`, `RECOMP_TRACE_PREDICATION` | GPU traces |
+| `RECOMP_CP_SLOW=ms`, `RECOMP_CP_TIMELINE=first[-last]`, `RECOMP_RENDER_TIMERS=1` | CP and renderer timing: packets slower than ms, every ring segment of those frames, the draw-time split on the frame line (the clock reads cost ~0.5 ms a frame) |
 | `RECOMP_VK_VALIDATION` | validation layer |
 | `RECOMP_TEXTURE_WATCH=0` | no write tracking: textures hashed every frame (`gpu/watch.rs`) |
 | `RECOMP_PHYSICAL_DMABUF=0/1` | guest physical memory from the GPU driver: default on RADV only; `0` off, `1` on any driver (`vk/physical.rs`) |
