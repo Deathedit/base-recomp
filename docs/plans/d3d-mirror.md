@@ -91,8 +91,8 @@ anything: it shows the passes (set targets, clear, draw, resolve), which surface
 reads what.
 
 ## Prerequisite: write tracking
-Several steps need to know whether the CPU wrote a guest range since some point. Build this first
-(`gpu/watch.rs` in the first title):
+Several steps need to know whether the CPU wrote a guest range since some point. The skeleton has
+it (`gpu/watch.rs`, used by the texture cache); the mirror steps add callers. How it works:
 - Physical memory is one memfd mapped at several windows (A0/C0/E0000000), so a range is
   mprotect'ed read-only in **all** windows once its contents have been read: take a generation
   snapshot, protect, then read, so a store during the read is never lost.

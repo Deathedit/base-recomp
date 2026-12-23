@@ -18,6 +18,7 @@ draws are counted and skipped, and resolves fill their destination with the last
 | `draw.rs` | DRAW_INDX(_2) packets, index reading (DMA with endian / auto / immediate), reset index, primitive expansion, point-sprite indices |
 | `shader.rs` | IM_LOAD / IM_LOAD_IMMEDIATE capture by FNV-1a hash, `RECOMP_DUMP_SHADERS`, the translation cache (hash, stage, `xenos::Options`) |
 | `texture.rs` | texture fetch constants, Xenos formats → host formats, the memory layout (mips, packed mip tails, cube faces, stacked and tiled 3D), CPU untile + convert, content hash |
+| `watch.rs` | write tracking: which guest pages the CPU or GPU wrote since a generation (page protection; below) |
 | `resolve.rs` | resolve rectangle (vertex fetch 0's three corners + window offset), destination packing, tiling, endian, the CPU resolve |
 | `tiling.rs` | Xenos 2D tiling, GPU endian swaps |
 | `vd.rs` | the Vd* imports, the VdSwap packet |
@@ -91,7 +92,9 @@ draws are counted and skipped, and resolves fill their destination with the last
   offset × 2^24, slope = scale / 16; one bias for both faces).
 - **Textures**: keyed by base/mip address/format/size/pitch/tiling/endian/dimension/sign, with every
   level (power-of-two mip sizes, packed mip tails, 4 KiB slices). 2D, stacked, cube and tiled 3D.
-  They're rehashed once per frame, or after a resolve wrote their range. If resolved this frame,
+  They're checked again only when a page of their range was written since their last check (write
+  tracking, `gpu/watch.rs`, below); textures the CPU rewrites at three checks in a row go back to
+  hashing once per frame for 300 frames. If resolved this frame,
   they're untiled on the GPU from the shadow; otherwise untiled and converted on the CPU and uploaded.
   Formats: 8, 8_8, 8_8_8_8, 5_6_5, 1_5_5_5, 6_5_5, 4_4_4_4, 2_10_10_10, 10_11_11, 11_11_10 (and _AS_16),
   16(_16(_16_16)) (+float), 32 floats, DXT1/2_3/4_5 → BC1-3, DXN → BC5, DXT3A → R8, DXT5A → BC4,
@@ -127,6 +130,20 @@ A 3D race scene with ~1,600–2,600 draws and ~26 resolves a frame ran at 30 fps
 4–6 submits, 0 CPU waits and ~11–13 ms of CP time a frame. Before the fence/shadow/untile work it ran
 at 4.5 fps. Record your title's numbers in `docs/notes.md`.
 
+## Write tracking (`gpu/watch.rs`)
+- Pages of a checked texture are made read-only in all three physical windows (take a generation
+  snapshot, protect, then read, so a store during the read is never lost).
+- The first CPU write faults: the SIGSEGV handler (Windows: a vectored exception handler) marks the
+  page with a new generation, opens it in every window and returns, so the store runs again. Any
+  thread, guest or host. A fault on a page another thread opened moments ago is retried; any other
+  fault goes to the previous handler.
+- GPU writes (resolves, fences) don't fault: the renderer marks their ranges (`mark_written`).
+- `read()` into a closed page fails with EFAULT instead of faulting, so kernel file reads go through
+  a host buffer (`kernel/file.rs`). Any new syscall that writes guest memory needs the same.
+- `RECOMP_TEXTURE_WATCH=0` hashes every texture every frame instead (for comparison). The renderer's
+  frame line counts clean textures, protect time and faults.
+- First title, attract race at 60: textures 4.2 → 0.15 ms a frame, CP busy 17.3 → 13.4 ms.
+
 ## Left (known gaps)
 - 1D textures as 2D; mixed per-component signs; DXT3A_AS_1_1_1_1 and other rare formats (logged).
 - MSAA: the CPU readback resolve skips multisampled sources; sample positions are Vulkan's standard
@@ -137,5 +154,4 @@ at 4.5 fps. Record your title's numbers in `docs/notes.md`.
   would get 0.
 - Depth resolves to non-32 bpp formats; alpha-to-mask, user clip planes, flat interpolation,
   memexport; point sprites never verified on screen.
-- Per-binding descriptor writes; texture hashing and pipeline creation on the CP thread (no
-  `VkPipelineCache`).
+- Per-binding descriptor writes; pipeline creation on the CP thread (no `VkPipelineCache`).

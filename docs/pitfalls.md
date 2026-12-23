@@ -230,6 +230,14 @@ same before assuming it does. Add new generic lessons here; title-specific detai
 - **Where:** `docs/plans/d3d-mirror.md`: read device state where it's used (the draw), not from
   setter calls.
 
+### File reads into guest memory fail with EFAULT
+- **Symptom:** a file read returns an error or short count, only after textures were drawn from
+  that memory (loading a level the second time, a save over a texture buffer).
+- **Cause:** write tracking keeps texture pages read-only. A CPU store faults and is handled, but a
+  syscall writing the page (`read()`, `pread()`) gets EFAULT instead.
+- **Where:** `kernel/file.rs` reads through a host buffer and copies. Any new import that has the
+  kernel write guest memory directly needs the same, or `watch::` opening the range first.
+
 ### Two Vulkan devices created at once
 - **Symptom:** a segfault inside the driver at startup.
 - **Cause:** the window's and the renderer's devices were created concurrently.

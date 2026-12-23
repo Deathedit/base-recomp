@@ -43,7 +43,8 @@ idle wait follow what the game's D3D means.
 - [ ] xenos: the game's shader corpus (containers in the game files and `RECOMP_DUMP_SHADERS`
       captures) translates and passes naga + spirv-val
 - [ ] Renderer: first logos/movies, menus, then 3D scenes render; `RECOMP_VK_VALIDATION=1` clean
-- [ ] Write tracking (`gpu/watch.rs`): textures checked by page writes instead of hashing
+- [ ] Write tracking (`gpu/watch.rs`, in the skeleton): check the renderer's frame line in a 3D scene
+      (clean textures, faults); textures cost well under 1 ms a frame
 - [ ] Mirror steps 2-5: surfaces as independent images, resolves kept on the GPU, swap untiled on
       the GPU, short idle (with the hazard check run on several routes); frames byte-identical to
       the PM4 route (behind a `RECOMP_D3D_MIRROR` switch you add with step 1)

@@ -158,7 +158,7 @@ swapchain image (windowed runs, overlay included).
 When a guest or host value changes and you don't know who wrote it (or a test is flaky):
 ```sh
 nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --headless --seconds 60"'
-(gdb) handle SIGSEGV nostop noprint pass     # the runtime uses faults on purpose
+(gdb) handle SIGSEGV nostop noprint pass     # the runtime uses faults on purpose (write tracking)
 (gdb) break <a function that runs after the address is allocated>
 (gdb) run
 (gdb) watch -l *(unsigned int *)0x1XXXXXXXX  # host = GUEST_BASE (0x1_0000_0000) + guest addr
@@ -177,6 +177,7 @@ nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --h
 | `RECOMP_DUMP_FRAMES`, `RECOMP_DUMP_WINDOW` | frame dumps (above) |
 | `RECOMP_DUMP_RESOLVES`, `RECOMP_DUMP_SHADERS`, `RECOMP_LOG_DRAWS`, `RECOMP_TRACE_PREDICATION` | GPU traces |
 | `RECOMP_VK_VALIDATION` | validation layer |
+| `RECOMP_TEXTURE_WATCH=0` | no write tracking: textures hashed every frame (`gpu/watch.rs`) |
 | `RECOMP_PHYSICAL_DMABUF=0/1` | guest physical memory from the GPU driver: default on RADV only; `0` off, `1` on any driver (`vk/physical.rs`) |
 | `RECOMP_MSAA=0`, `RECOMP_NO_EDRAM_SYNC`, `RECOMP_NO_EDRAM_TRANSFER`, `RECOMP_CPU_RESOLVE`, `RECOMP_NO_HOST_IMPORT`, `RECOMP_NO_RENDERER`, `RECOMP_TEST_SHADERS`, `RECOMP_TEST_COLOR` | renderer fallbacks / bisecting |
 | `RECOMP_AUTOPRESS_SEQ`, `RECOMP_AUTOPRESS_PERIOD`, `RECOMP_AUTOPRESS_UNTIL` | scripted input |
