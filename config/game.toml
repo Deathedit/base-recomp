@@ -10,6 +10,9 @@ out = "generated"
 # a function goes to its own crate, guest-big (huge functions compile slowly).
 shard_insns = 30000
 big_function_insns = 4000
+# Guest registers in Rust locals: "leaf" (functions without calls; the
+# default), "all" or "off" (crates/recomp/src/locals.rs).
+register_locals = "leaf"
 # Profiles of the guest crates (written to the root Cargo.toml by xrecomp).
 # dev_opt_level = 1
 # release_opt_level = 2

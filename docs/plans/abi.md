@@ -15,6 +15,11 @@ go through the coordinator. The recompiler stream may add helper *functions* in
   resolved by lld at the final link. Shards depend only on `abi`.
 - `bl X`: `ctx.lr = <return address>; sub_X(ctx);`. LR is always maintained (hooks and backtraces
   use it).
+- **Registers in locals** (`register_locals`, `crates/recomp/src/locals.rs`; default `leaf`): a
+  function may keep the registers it uses in Rust locals, loaded from `ctx` on entry and stored back
+  before every call and return. The contract above holds at every call and return; *between* them
+  `ctx` is stale, so a fault's register dump, back chain, sampling and thread dumps show registers as
+  of the last call or return. Use `--register-locals off` when you need exact registers mid-function.
 
 ## Imports
 - Import thunks are **not** emitted as functions. A `bl` to a thunk becomes

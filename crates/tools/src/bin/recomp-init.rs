@@ -434,6 +434,9 @@ fn render_config(f: Option<&Filled>) -> String {
          # a function goes to its own crate, guest-big (huge functions compile slowly).\n\
          shard_insns = 30000\n\
          big_function_insns = 4000\n\
+         # Guest registers in Rust locals: \"leaf\" (functions without calls; the\n\
+         # default), \"all\" or \"off\" (crates/recomp/src/locals.rs).\n\
+         register_locals = \"leaf\"\n\
          # Profiles of the guest crates (written to the root Cargo.toml by xrecomp).\n\
          # dev_opt_level = 1\n\
          # release_opt_level = 2\n\

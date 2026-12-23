@@ -26,6 +26,10 @@ pub struct Emitter<'a> {
     pub noreturn: Vec<(u32, u32)>,
     /// Spike mode: every non-branch instruction becomes a trivial statement.
     pub trivial: bool,
+    /// Registers in locals (`locals.rs`), for functions whose address is
+    /// in `locals_range` (`--locals-range`, for bisecting; else all).
+    pub register_locals: analyse::config::RegisterLocals,
+    pub locals_range: (u32, u32),
 }
 
 /// What a function needs from outside its own body.
@@ -58,7 +62,16 @@ impl St<'_> {
 
 impl<'a> Emitter<'a> {
     pub fn new(an: &'a Analysis, hooks: &'a BTreeSet<u32>) -> Self {
-        Emitter { an, hooks, untranslated: BTreeMap::new(), unresolved: Vec::new(), noreturn: Vec::new(), trivial: false }
+        Emitter {
+            an,
+            hooks,
+            untranslated: BTreeMap::new(),
+            unresolved: Vec::new(),
+            noreturn: Vec::new(),
+            trivial: false,
+            register_locals: analyse::config::RegisterLocals::Off,
+            locals_range: (0, u32::MAX),
+        }
     }
 
     pub fn function(&mut self, f: &Function) -> FnOut {
@@ -123,6 +136,14 @@ impl<'a> Emitter<'a> {
                 st.line("}");
             }
             body = std::mem::take(&mut st.out);
+            use analyse::config::RegisterLocals;
+            if self.register_locals != RegisterLocals::Off
+                && !sj
+                && (self.locals_range.0..=self.locals_range.1).contains(&f.addr)
+                && let Some(b) = crate::locals::localize(&body, self.register_locals == RegisterLocals::Leaf)
+            {
+                body = b;
+            }
         }
 
         let mut code = String::new();

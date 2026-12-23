@@ -95,7 +95,8 @@ nix-shell --run 'target/release/xrun game --headless --seconds 60 --log-dir buil
   frame clock if you have one). Races and attract modes vary with timing; check those by eye and by
   histogram, and against two reference runs.
 - Don't build while a timing or picture run is going.
-- To bisect a miscompile: `-C llvm-args=-opt-bisect-limit=N` on the guest crate.
+- To bisect a miscompile: `xrecomp --register-locals off`, then `--locals-range LO-HI` (hex guest
+  addresses), then `-C llvm-args=-opt-bisect-limit=N` on the guest crate.
 
 ### Scripted input (autopress)
 `--autopress` with `RECOMP_AUTOPRESS_SEQ=@scripts/autopress/<name>.txt` (or an inline list) presses

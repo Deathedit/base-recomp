@@ -46,12 +46,23 @@ same before assuming it does. Add new generic lessons here; title-specific detai
   that target, so the `[build]` list does nothing on Linux.
 - **Where:** never set `RUSTFLAGS`; put flags in the target section of `.cargo/config.toml`.
 
+### LLVM early tail duplication miscompiles localized functions
+- **Symptom:** with `register_locals` on, one guest function computes a wrong value (the first
+  title: a value lost on one path of a localized function's `loop { match }` dispatch, wrong at
+  opt-level 2 only), and the game misbehaves far from it.
+- **Cause:** an LLVM bug in early tail duplication, exposed by locals in the dispatch loop.
+- **Where:** `.cargo/config.toml` passes `-C llvm-args=-disable-early-taildup` (no measurable cost).
+  Keep it. If a localized build misbehaves again: `xrecomp --register-locals off` to confirm, then
+  `--locals-range LO-HI` to bisect the function, then `-opt-bisect-limit` on its crate. Tested on the
+  first title and not worth it: guest opt-level 3 and thin LTO (both ~10% slower), static relocation.
+
 ### 16-byte reversal stays byte moves
 - **Symptom:** guest code heavy in vector loads and stores (`lvx`/`stvx`) is slow.
 - **Cause:** `[u8; 16]::reverse()` and byte-by-byte loops stay 16 single-byte moves at the guest
   opt-level, and they block store forwarding. The first title gained 13% on its main thread with one
   SSSE3 shuffle (`pshufb`) for the 16-byte and 8×16-bit swaps.
-- **Where:** `crates/abi/src/mem.rs`, `vmx.rs`. Check the hot helpers in `perf annotate`.
+- **Where:** fixed: `abi::mem::rev16`/`rev16x8`, used by `ldv`/`stv` and the `g8`/`g16` lane helpers.
+  Check new hot helpers in `perf annotate` the same way.
 
 ### Timebase rate
 - **Symptom:** the game runs too fast or too slow, or timeouts fire wrong.
