@@ -77,6 +77,13 @@ points), not all zeros.
 - PS bool/loop constants are numbered absolutely in the microcode (e.g. b208, i16): the shader indexes
   the 0x4900/0x4908 register blocks directly, without a stage offset.
 - Container microcode has unpatched vfetch fields (format 0). Real formats come from IM_LOAD captures.
+- **Control flow:** shaders without loops, calls or backward jumps are emitted as nested `if` /
+  `if … else` (a then-block ending in an unconditional jump past an else block is an else). Anything
+  else falls back to a `loop { switch pc }` dispatch, which is correct but costs GPU time in heavy
+  pixel shaders: in the first title one lit material (16 shadow-map taps) using the dispatch loop
+  made 7% of race frames miss 240 fps (p99 11 → 4.6 ms once it was if/else). Of the first title's
+  78 container shaders, 20 still use the dispatch loop. Check a slow GPU pass's shaders with
+  `xenos-dis` before blaming the driver.
 - Known approximations (reported in `ShaderInfo::notes`): memexport ignored; VS kill-vertex and edge
   flag ignored; interpolators always perspective; getCompTexLOD from derivatives; getWeights 0 for
   cube; getBCF 0; call stack 4 deep.
