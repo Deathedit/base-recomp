@@ -54,7 +54,7 @@ waiting. Toasts draw above the panel.
 ## Settings (`<user>/settings.toml`)
 | row | wired to |
 |---|---|
-| Resolution scale, Frame limit, MSAA, Controller mapping, Keyboard bindings | stored, shown as SOON |
+| Resolution (1x-4x), Frame limit, MSAA, Controller mapping, Keyboard bindings | stored, shown as SOON |
 | VSync | the window's present mode (FIFO, or mailbox / immediate when off; swapchain recreated) |
 | UI scale | `uiScale` |
 | Show stats, Stats corner | the stats panel |

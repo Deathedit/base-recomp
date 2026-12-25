@@ -15,7 +15,7 @@ between runs) and check with `RECOMP_DUMP_FRAMES=dir:150`.
 
 ```
 nix-shell --run 'RECOMP_AUTOPRESS_SEQ=@scripts/autopress/main_menu.txt \
-  target/release/xrun game --headless --seconds 120 --log-dir build/run --user build/u1 --autopress'
+  target/release/<binary> game --headless --seconds 120 --log-dir build/run --user build/u1 --autopress'
 ```
 
 Record each script in a table here: name, what it reaches, the frames of the key screens.

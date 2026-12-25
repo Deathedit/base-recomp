@@ -1,6 +1,6 @@
 # The ABI contract (frozen)
 
-The recompiler (`xrecomp`, generated code) and the runtime (`xrun`) meet only here. Layout changes
+The recompiler (`xrecomp`, generated code) and the runtime (the per-game binary) meet only here. Layout changes
 go through the coordinator. The recompiler stream may add helper *functions* in
 `crates/abi/src/{int,cr,fpu,vmx,sj}.rs`.
 
@@ -75,7 +75,7 @@ r3 (u: zero-extended, i: sign-extended) or f1.
 - `game.toml`: written by `recomp-init`, edited by hand. `xex`, `out`, `shard_insns`,
   `big_function_insns`, `invalid_instructions`, `functions` (extent overrides), `switch_overrides`,
   `[helpers]` (checked against pattern matches each run), `[setjmp]`, and `[title]` (`name`,
-  `title_id`, `xex` file name, `runtime_binary` (informational), `target_fps` (default 30, read by
+  `title_id`, `xex` file name, `runtime_binary` (the runtime binary's and its log's name; recomp-init renames the Cargo binary to match), `target_fps` (default 30, read by
   the overlay)), and `[video]` (`width`/`height`, default 1280x720; `RECOMP_VIDEO_MODE=WxH` overrides).
 - `hooks.toml`: guest addresses the runtime overrides (owned by the runtime stream).
 - `switch_tables.toml`: jump tables found by the analysis (generated; overrides go in `game.toml`).

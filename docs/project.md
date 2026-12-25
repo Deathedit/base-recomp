@@ -6,7 +6,7 @@ Date set up: TODO
 
 ## Game
 - Title: TODO
-- Runtime binary: TODO (default `xrun`)
+- Runtime binary: TODO (recomp-init's pick from the title, or `recomp-init --set-binary NAME`; its log is NAME.log)
 - Source: TODO (folder symlinked / folder copied / extracted from ISO with `iso-extract`)
 - `game/default.xex` present: TODO
 

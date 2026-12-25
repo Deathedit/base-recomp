@@ -26,11 +26,12 @@ pub struct Title {
     /// The title id as hex (informational; XAM reports the XEX's own).
     #[serde(default)]
     pub title_id: String,
-    /// The XEX inside the game directory that xrun loads.
+    /// The XEX inside the game directory that the runtime loads.
     #[serde(default = "default_xex")]
     pub xex: String,
-    /// The runtime binary's name (informational: tools print run commands
-    /// with it; the Cargo binary is `xrun` unless the project renames it).
+    /// The runtime binary's name, and its log's: recomp-init gives the Cargo
+    /// binary this name (`xrun` in the unnamed skeleton); the runtime warns
+    /// when it runs under another.
     #[serde(default = "default_runtime")]
     pub runtime_binary: String,
     /// The game's target frame rate (the overlay's stats); unset = 30.

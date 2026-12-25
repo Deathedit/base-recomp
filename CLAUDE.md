@@ -1,8 +1,10 @@
 # Agent rules
 
 An all-Rust static recompilation skeleton for Xbox 360 games: XEX loader, PowerPC → Rust
-recompiler (`xrecomp`), native runtime (`xrun`: kernel/XAM, threads, Vulkan GPU, XMA audio, SDL3
-input, saves, overlay). The game is in `game/` (never committed).
+recompiler (`xrecomp`), native runtime (kernel/XAM, threads, Vulkan GPU, XMA audio, SDL3 input,
+saves, overlay). The game is in `game/` (never committed). The runtime binary is named per project
+(`[title] runtime_binary` in `config/game.toml`, set by `recomp-init`; `xrun` in the unnamed
+skeleton), and so is its log (`<binary>.log`). Commands below write `<binary>` for it.
 
 ## First
 - If `docs/project.md` is missing or still has `TODO` fields, run `/start-recomp` before any other
@@ -15,7 +17,7 @@ input, saves, overlay). The game is in `game/` (never committed).
 - **All Rust.** Never use XenonRecomp, XenosRecomp, plume or any other C++ toolkit, and never
   link to or run them. You may read them as reference and port their logic.
 - **Cargo only through nix-shell**, always with a job cap:
-  `nix-shell --run 'cargo build --release -j 8 --bin xrun'`. There's no compiler outside the shell.
+  `nix-shell --run 'cargo build --release -j 8 --bin <binary>'`. There's no compiler outside the shell.
   Use `-j` 8 or less unless `docs/project.md` says otherwise. Two parallel agents means two builds.
 - **Never commit** `game/`, `private/`, `user/`, `build/` or anything under `generated/` except
   `generated/guest-stub/`. No game data, keys or dumps go in the repository.

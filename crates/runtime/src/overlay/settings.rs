@@ -3,7 +3,7 @@
 //! Wired: VSync (the window's present mode), UI scale, show stats, stats
 //! corner, master / music / effects volume (the audio mixer's master gain
 //! and XAudio's two voice categories). Shown as "SOON" and only stored:
-//! resolution scale, frame limit, MSAA (no runtime switch yet), controller
+//! resolution (1x-4x), frame limit, MSAA (no runtime switch yet), controller
 //! mapping, keyboard bindings.
 
 use serde::{Deserialize, Serialize};
@@ -67,11 +67,39 @@ pub enum Msaa {
     X4,
 }
 
+/// The renderer's internal resolution, as a multiple of the game's own size
+/// (every render target, resolved texture and the presented frame). Stored
+/// only: the renderer has no resolution scaling yet (see
+/// `docs/plans/gpu-renderer.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Resolution {
+    #[default]
+    #[serde(rename = "1x")]
+    X1,
+    #[serde(rename = "2x")]
+    X2,
+    #[serde(rename = "3x")]
+    X3,
+    #[serde(rename = "4x")]
+    X4,
+}
+
+impl Resolution {
+    pub fn scale(self) -> u32 {
+        match self {
+            Resolution::X1 => 1,
+            Resolution::X2 => 2,
+            Resolution::X3 => 3,
+            Resolution::X4 => 4,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Percent, 50-200 (not wired yet).
-    pub resolution_scale: u32,
+    /// Not wired yet.
+    pub resolution: Resolution,
     pub vsync: bool,
     pub frame_limit: FrameLimit,
     pub msaa: Msaa,
@@ -87,7 +115,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            resolution_scale: 100,
+            resolution: Resolution::default(),
             vsync: true,
             frame_limit: FrameLimit::default(),
             msaa: Msaa::default(),
@@ -129,7 +157,6 @@ impl Settings {
     }
 
     fn clamped(mut self) -> Settings {
-        self.resolution_scale = self.resolution_scale.clamp(50, 200);
         self.master_volume = self.master_volume.min(100);
         self.music_volume = self.music_volume.min(100);
         self.effects_volume = self.effects_volume.min(100);

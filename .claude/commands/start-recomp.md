@@ -52,19 +52,22 @@ Run `nix-shell --run 'cargo run --release -j 8 --bin recomp-init -- game/'` and 
 short summary of its output:
 - title id, XEX format (XEX2, encryption, compression), base address, entry point;
 - import counts (xboxkrnl / xam / other modules; functions vs variables). Check how many of those
-  imports the runtime implements; `xrun --dump-imports` lists them after the first build;
+  imports the runtime implements; `<binary> --dump-imports` lists them after the first build;
 - the save/restore helpers and setjmp/longjmp it found (or the ones missing);
 - the size summary: code bytes, `.pdata` functions, instruction count, embedded sections;
 - the static libraries and their versions, above all D3D9's (the D3D mirror's hook list and
   structure offsets depend on it; see `docs/plans/d3d-mirror.md`).
 
-It writes `config/game.toml`. If it fails or a helper is missing, note it as the first task. Don't
+It writes `config/game.toml` and names the runtime binary after the title's initials ("Some Racing
+Game" → `srg`): `runtime_binary` in the config, the Cargo binary in `crates/runtime/Cargo.toml`, and
+the log it writes (`srg.log`). If it fails or a helper is missing, note it as the first task. Don't
 fix it now.
 
 ## 3. Questions
 Ask in two or three rounds:
-1. **Game title** (for the docs and window title) and the **runtime binary name** (default `xrun`.
-   A custom name only changes `[[bin]] name` in `crates/runtime/Cargo.toml`).
+1. **Game title** (for the docs and window title) and the **runtime binary name**: show the one
+   recomp-init picked. Another name: `recomp-init --set-binary NAME` (lowercase letters, digits,
+   `-` or `_`), which rewrites the config and the Cargo binary, and the log follows.
 2. **First milestone**: boot to the first presented frame / menus / in-game / playable start to
    finish. Recommend "first frame" for a new title.
 3. **Target platforms**: Linux, Windows, or both. The runtime has platform code for both, but this
@@ -120,8 +123,8 @@ is available for matching.
 Then propose the first concrete steps for the chosen milestone, for example:
 1. `xrecomp config/game.toml`: aim for 0 untranslated instructions, 0 unresolved jump tables, and
    record the counts in `docs/notes.md`;
-2. `cargo build --release -j 8 --bin xrun`;
-3. `xrun game --headless --seconds 30 --log-dir build/run1`: read the log for unimplemented imports,
+2. `cargo build --release -j 8 --bin <binary>`;
+3. `<binary> game --headless --seconds 30 --log-dir build/run1`: read `<binary>.log` for unimplemented imports,
    unmapped calls and faults, and record how far it gets;
 4. the first fixes, by stream.
 

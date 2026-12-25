@@ -1,5 +1,5 @@
 # config/game.toml: TEMPLATE (run recomp-init <game_dir or file.iso> to fill it in).
-# The per-game configuration, read by xrecomp, xrun and the tools. Paths are
+# The per-game configuration, read by xrecomp, the runtime and the tools. Paths are
 # relative to the repository root.
 
 # The XEX the recompiler reads (xrecomp --xex overrides it).
@@ -36,7 +36,8 @@ name = ""  # TODO: the game's name (window title, overlay)
 title_id = ""  # TODO: 8 hex digits, from the XEX's execution info
 # The XEX inside the game directory that the runtime loads.
 xex = "default.xex"
-# The runtime binary's name (the Cargo binary is xrun).
+# The runtime binary's name, and its log's (NAME.log). recomp-init renames the Cargo
+# binary in crates/runtime/Cargo.toml to match; `recomp-init --set-binary NAME` changes both.
 runtime_binary = "xrun"
 # The frame rate the overlay's stats measure against (30 when unset).
 # target_fps = 30

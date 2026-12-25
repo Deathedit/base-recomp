@@ -40,13 +40,13 @@ guest = { package = "guest-stub", path = "generated/guest-stub" }
   fresh checkout.
 - **After `xrecomp`:** it rewrites that line to
   `guest = { package = "guest-index", path = "generated/guest-index" }` and fills the
-  profile block (`# BEGIN xrecomp guest profiles`), so the next `cargo build --bin xrun`
+  profile block (`# BEGIN xrecomp guest profiles`), so the next `cargo build --bin <binary>`
   links the game's code.
 - **Back to the stub:** `xrecomp --link-stub` restores the stub line and empties the
   profile block (no analysis). Use it before deleting `generated/`, or to build the
   runtime without the game.
 
-`xrun` refuses to start a game while it's linked to the stub (`IS_STUB`), with a message
+The runtime refuses to start a game while it's linked to the stub (`IS_STUB`), with a message
 saying to run xrecomp; `RECOMP_ALLOW_STUB=1` overrides that (runtime experiments).
 
 Why this mechanism: `generated/` stays entirely git-ignored apart from the stub (no

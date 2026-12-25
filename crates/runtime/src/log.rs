@@ -1,4 +1,4 @@
-//! Logging: `tracing` to xrun.log (everything), files.log (target "files")
+//! Logging: `tracing` to `<binary>.log` (everything; `binary_name`), files.log (target "files")
 //! and stderr (info and up, not files). Each line: seconds since start and
 //! the guest thread id (or the host thread's name).
 //!
@@ -89,13 +89,27 @@ impl Write for FileWriter {
     }
 }
 
-/// Opens xrun.log and files.log in `dir` and installs the subscriber.
+/// The running executable's name without its extension (`config/game.toml`
+/// `runtime_binary`, which recomp-init gives the Cargo binary): names the
+/// log and shows in the overlay. "recomp" if the OS can't say.
+pub fn binary_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "recomp".into())
+    })
+}
+
+/// Opens `<binary>.log` and files.log in `dir` and installs the subscriber.
 pub fn init(dir: &Path, quiet: bool) -> anyhow::Result<()> {
     start_time();
     let sink = |name: &str| -> anyhow::Result<Arc<Sink>> {
         Ok(Arc::new(Sink { pending: Mutex::new(Vec::new()), file: Mutex::new(File::create(dir.join(name))?) }))
     };
-    let main = sink("xrun.log")?;
+    let main = sink(&format!("{}.log", binary_name()))?;
     let files = sink("files.log")?;
     FILES.lock().unwrap().extend([main.clone(), files.clone()]);
     let sinks = [main.clone(), files.clone()];

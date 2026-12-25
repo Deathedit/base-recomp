@@ -13,7 +13,7 @@
 
 use abi::{GuestFunction, PpcContext, call_indirect, mem};
 
-/// True here, false in the generated guest-index: `xrun` refuses to start
+/// True here, false in the generated guest-index: the runtime refuses to start
 /// a game on the stub (unless `RECOMP_ALLOW_STUB=1`).
 pub const IS_STUB: bool = true;
 

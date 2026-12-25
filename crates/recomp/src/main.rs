@@ -6,7 +6,7 @@
 //! generated/symbols.tsv, generated/shards.txt and config/switch_tables.toml.
 //! It then points the root Cargo.toml's `guest` dependency at
 //! generated/guest-index (and writes the guest crates' profiles there), so
-//! the next build of xrun links the game. `--link-stub` undoes that (links
+//! the next build of the runtime links the game. `--link-stub` undoes that (links
 //! the committed generated/guest-stub again, clears the profiles) and
 //! exits: use it after deleting generated/, or to build without the game.
 //! `--trivial` (compile-time spike) emits every non-branch instruction as

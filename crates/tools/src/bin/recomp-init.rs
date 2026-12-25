@@ -9,10 +9,19 @@
 //! - runs the analysis to find the save/restore helpers and setjmp/longjmp,
 //!   and writes `config/game.toml` (`--config PATH`) with TODOs for anything
 //!   it couldn't find;
+//! - names the runtime binary (`--binary NAME`, default the title's
+//!   initials): `runtime_binary` in the config, and the Cargo binary in
+//!   crates/runtime/Cargo.toml renamed to match (its log is NAME.log);
 //! - prints a size summary (code bytes, functions, instructions, imports)
 //!   and the next commands.
 //!
+//! `recomp-init --set-binary NAME` renames the runtime binary of a project
+//! that's already set up (the config's `runtime_binary` and the Cargo
+//! binary), with no XEX.
+//!
 //! Options:
+//!   --binary NAME       the runtime binary's name (lowercase letters, digits,
+//!                       - or _; default the title's initials, else "game")
 //!   --config PATH       where to write the config (default config/game.toml)
 //!   --extract-to DIR    where an ISO is extracted (default game)
 //!   --yes, -y           don't ask before extracting
@@ -33,6 +42,8 @@ const TEMPLATE_MARK: &str = "# config/game.toml: TEMPLATE";
 
 struct Args {
     input: PathBuf,
+    binary: Option<String>,
+    set_binary: Option<String>,
     config: PathBuf,
     extract_to: PathBuf,
     yes: bool,
@@ -53,6 +64,8 @@ fn parse_args() -> Result<Args> {
     let mut input = None;
     let mut a = Args {
         input: PathBuf::new(),
+        binary: None,
+        set_binary: None,
         config: PathBuf::from("config/game.toml"),
         extract_to: PathBuf::from("game"),
         yes: false,
@@ -62,6 +75,8 @@ fn parse_args() -> Result<Args> {
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--binary" => a.binary = Some(it.next().context("--binary needs a name")?),
+            "--set-binary" => a.set_binary = Some(it.next().context("--set-binary needs a name")?),
             "--config" => a.config = it.next().context("--config needs a path")?.into(),
             "--extract-to" => a.extract_to = it.next().context("--extract-to needs a directory")?.into(),
             "--yes" | "-y" => a.yes = true,
@@ -80,6 +95,9 @@ fn parse_args() -> Result<Args> {
             s => bail!("unexpected argument {s}"),
         }
     }
+    if a.set_binary.is_some() {
+        return Ok(a);
+    }
     a.input = input.with_context(usage)?;
     Ok(a)
 }
@@ -93,11 +111,19 @@ fn main() {
 
 fn run() -> Result<()> {
     let args = parse_args()?;
+    if let Some(name) = &args.set_binary {
+        return set_binary(&args.config, name, args.dry_run);
+    }
     let xex_path = locate_input(&args)?;
     println!("XEX: {}", xex_path.display());
     let file = std::fs::read(&xex_path).with_context(|| format!("reading {}", xex_path.display()))?;
     let x = xex::Xex::parse(&file).with_context(|| format!("parsing {}", xex_path.display()))?;
-    let info = Info::gather(&x);
+    let mut info = Info::gather(&x);
+    info.runtime_binary = match &args.binary {
+        Some(n) => n.clone(),
+        None => default_binary(info.title_name.as_deref()),
+    };
+    check_binary_name(&info.runtime_binary)?;
     info.print(&x);
 
     eprintln!("\nanalysing (functions, helpers, setjmp)...");
@@ -120,9 +146,11 @@ fn run() -> Result<()> {
     let text = render_config(Some(&Filled { info: &info, found: &found, xex: xex_rel.clone() }));
     if args.dry_run {
         println!("\n--dry-run: config/game.toml would be:\n\n{text}");
+        println!("--dry-run: the runtime binary would be named {}", info.runtime_binary);
     } else {
         write_config(&args.config, &text, args.force)?;
         println!("\nwrote {}", args.config.display());
+        rename_cargo_binary(&info.runtime_binary)?;
     }
 
     // Size summary.
@@ -289,6 +317,7 @@ impl Info {
         let id = self.title_id.map_or("unknown (no execution info)".into(), |t| format!("{t:08X}"));
         println!("title id        {id}");
         println!("title name      {}", self.title_name.as_deref().unwrap_or("unknown (no XDBF title string)"));
+        println!("runtime binary  {} (log {}.log)", self.runtime_binary, self.runtime_binary);
         if let Some(e) = x.exec {
             println!("version         {} (base {})", version(e.version), version(e.base_version));
             println!("media id        {:08X}, disc {}/{}", e.media_id, e.disc_number, e.disc_count);
@@ -422,7 +451,7 @@ fn render_config(f: Option<&Filled>) -> String {
         s.push_str(" (run recomp-init <game_dir or file.iso> to fill it in).\n");
     }
     s.push_str(
-        "# The per-game configuration, read by xrecomp, xrun and the tools. Paths are\n\
+        "# The per-game configuration, read by xrecomp, the runtime and the tools. Paths are\n\
          # relative to the repository root.\n\n",
     );
     let xex = f.map_or("game/default.xex".to_string(), |f| f.xex.clone());
@@ -473,7 +502,13 @@ fn render_config(f: Option<&Filled>) -> String {
     let xex_name = f.map_or("default.xex", |f| f.info.xex_name.as_str());
     let runtime = f.map_or("xrun", |f| f.info.runtime_binary.as_str());
     let _ = writeln!(s, "# The XEX inside the game directory that the runtime loads.\nxex = {}", toml_str(xex_name));
-    let _ = writeln!(s, "# The runtime binary's name (the Cargo binary is xrun).\nruntime_binary = {}", toml_str(runtime));
+    let _ = writeln!(
+        s,
+        "# The runtime binary's name, and its log's (NAME.log). recomp-init renames the Cargo\n\
+         # binary in crates/runtime/Cargo.toml to match; `recomp-init --set-binary NAME` changes both.\n\
+         runtime_binary = {}",
+        toml_str(runtime)
+    );
     s.push_str("# The frame rate the overlay's stats measure against (30 when unset).\n# target_fps = 30\n\n");
 
     s.push_str(
@@ -525,6 +560,107 @@ fn render_config(f: Option<&Filled>) -> String {
         }
     }
     s
+}
+
+// ---- the runtime binary's name ----
+
+/// Names the workspace's other binaries and packages use.
+const TAKEN: [&str; 8] = ["xrecomp", "xdump", "xdis", "xenos-dis", "xma-wav", "iso-extract", "recomp-init", "recomp-runtime"];
+
+fn check_binary_name(n: &str) -> Result<()> {
+    let ok = n.len() <= 32
+        && n.starts_with(|c: char| c.is_ascii_lowercase())
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if !ok {
+        bail!("binary name {n:?}: use 1-32 lowercase letters, digits, - or _, starting with a letter");
+    }
+    if TAKEN.contains(&n) {
+        bail!("binary name {n:?} is taken by another tool in the workspace");
+    }
+    Ok(())
+}
+
+/// The title's initials ("Some Racing Game" -> "srg"); a one-word title
+/// gives the word (up to 12 characters); "game" when neither is a valid name.
+fn default_binary(title: Option<&str>) -> String {
+    let title = title.unwrap_or("");
+    let words: Vec<&str> = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let name: String = if words.len() >= 2 {
+        words.iter().filter_map(|w| w.chars().next()).collect()
+    } else {
+        words.first().map_or("", |w| w).chars().take(12).collect()
+    };
+    let name = name.to_ascii_lowercase();
+    if check_binary_name(&name).is_ok() { name } else { "game".into() }
+}
+
+/// The runtime crate's manifest (this checkout's, wherever recomp-init runs).
+fn runtime_manifest() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime/Cargo.toml")
+}
+
+/// `text` (crates/runtime/Cargo.toml) with its `[[bin]]` named `name`.
+fn with_bin_name(text: &str, name: &str) -> Result<String> {
+    const KEY: &str = "[[bin]]\nname = \"";
+    let start = text.find(KEY).context("no `[[bin]]` with a `name` line first")? + KEY.len();
+    let end = start + text[start..].find('"').context("unterminated bin name")?;
+    Ok(format!("{}{name}{}", &text[..start], &text[end..]))
+}
+
+fn rename_cargo_binary(name: &str) -> Result<()> {
+    let path = runtime_manifest();
+    let old = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let new = with_bin_name(&old, name).with_context(|| path.display().to_string())?;
+    if new != old {
+        std::fs::write(&path, new).with_context(|| format!("writing {}", path.display()))?;
+    }
+    println!("runtime binary: {name} (crates/runtime/Cargo.toml; its log is {name}.log)");
+    Ok(())
+}
+
+/// `text` (config/game.toml) with `[title] runtime_binary` set to `name`.
+fn with_runtime_binary(text: &str, name: &str) -> Result<String> {
+    let line = format!("runtime_binary = {}", toml_str(name));
+    let mut out = Vec::new();
+    let (mut in_title, mut done) = (false, false);
+    for l in text.lines() {
+        let t = l.trim_start();
+        if t.starts_with('[') {
+            if in_title && !done {
+                out.push(line.clone());
+                done = true;
+            }
+            in_title = t.starts_with("[title]");
+        } else if in_title && t.starts_with("runtime_binary") && t[14..].trim_start().starts_with('=') {
+            out.push(line.clone());
+            done = true;
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    if !done {
+        if !in_title {
+            bail!("no [title] section");
+        }
+        out.push(line);
+    }
+    Ok(out.join("\n") + "\n")
+}
+
+fn set_binary(config: &Path, name: &str, dry_run: bool) -> Result<()> {
+    check_binary_name(name)?;
+    let old = std::fs::read_to_string(config).with_context(|| format!("reading {}", config.display()))?;
+    let new = with_runtime_binary(&old, name).with_context(|| config.display().to_string())?;
+    if dry_run {
+        println!("--dry-run: {} would get runtime_binary = {name:?}, and crates/runtime/Cargo.toml's binary that name", config.display());
+        return Ok(());
+    }
+    if new != old {
+        std::fs::write(config, new).with_context(|| format!("writing {}", config.display()))?;
+    }
+    rename_cargo_binary(name)?;
+    println!("next: nix-shell --run 'cargo build --release -j 8 --bin {name}'   (an old binary in target/release stays until you remove it)");
+    Ok(())
 }
 
 fn write_config(path: &Path, text: &str, force: bool) -> Result<()> {
@@ -589,6 +725,29 @@ mod tests {
         if let Ok(t) = std::fs::read_to_string(p) {
             let _: analyse::Config = toml::from_str(&t).unwrap();
         }
+    }
+
+    #[test]
+    fn binary_names() {
+        assert_eq!(default_binary(Some("Some Racing Game")), "srg");
+        assert_eq!(default_binary(Some("Racer")), "racer");
+        assert_eq!(default_binary(Some("3 Kings")), "game");
+        assert_eq!(default_binary(None), "game");
+        assert!(check_binary_name("xrecomp").is_err());
+        assert!(check_binary_name("My Game").is_err());
+        assert!(check_binary_name("srg-2").is_ok());
+        let m = "[package]\nname = \"recomp-runtime\"\n\n[[bin]]\nname = \"xrun\"\npath = \"src/main.rs\"\n";
+        assert_eq!(with_bin_name(m, "srg").unwrap(), m.replace("\"xrun\"", "\"srg\""));
+        let c = "xex = \"a\"\n[title]\nname = \"x\"\nruntime_binary = \"xrun\"\n[video]\nwidth = 1\n";
+        assert_eq!(with_runtime_binary(c, "srg").unwrap(), c.replace("\"xrun\"", "\"srg\""));
+        let c2 = "[title]\nname = \"x\"\n[video]\n";
+        assert_eq!(with_runtime_binary(c2, "srg").unwrap(), "[title]\nname = \"x\"\nruntime_binary = \"srg\"\n[video]\n");
+    }
+
+    #[test]
+    fn runtime_manifest_has_a_bin_name() {
+        let t = std::fs::read_to_string(runtime_manifest()).unwrap();
+        assert!(with_bin_name(&t, "x").is_ok());
     }
 
     #[test]

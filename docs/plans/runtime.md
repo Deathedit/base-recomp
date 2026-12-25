@@ -1,4 +1,4 @@
-# The runtime: `crates/runtime`, binary `xrun`
+# The runtime: `crates/runtime`, binary `<binary>` (`[title] runtime_binary`; `xrun` until recomp-init names it)
 
 The host program that replaces the 360's kernel, XAM and GPU. It loads `default.xex`, fills the
 function table from `guest::FUNCTIONS` and the import thunks, and runs `guest::ENTRY_POINT` on a
@@ -6,8 +6,8 @@ guest thread. The only things it uses from the guest crate are `ENTRY_POINT` and
 `abi.md`).
 
 ```
-nix-shell --run 'cargo run --release -j 8 --bin xrun -- game'       # window
-xrun GAME [--headless] [--seconds N] [--trace-imports] [--break-import NAME]...
+nix-shell --run 'cargo run --release -j 8 --bin <binary> -- game'   # window
+<binary> GAME [--headless] [--seconds N] [--trace-imports] [--break-import NAME]...
           [--dump-imports] [--log-dir DIR] [--user DIR] [--symbols symbols.tsv] [--quiet]
           [--autopress] [--record FILE] [--replay FILE]
 ```
@@ -31,7 +31,7 @@ xrun GAME [--headless] [--seconds N] [--trace-imports] [--break-import NAME]...
 | `gpu/` | PM4 command processor, Vd* imports, tiling, the Vulkan renderer, the window (see `gpu.md`, `gpu-renderer.md`) |
 | `overlay/` | stats, settings, achievements (see `overlay.md`) |
 | `game/` | title-specific fixes, off with `RECOMP_NO_GAME_FIXES=1` (empty in the skeleton) |
-| `debug.rs`, `log.rs` | symbols, back chains, unmapped calls, faults, watches/peeks/sampler; `xrun.log` / `files.log` |
+| `debug.rs`, `log.rs` | symbols, back chains, unmapped calls, faults, watches/peeks/sampler; `<binary>.log` / `files.log` |
 
 ## Guest threads
 - r13 = PCR (0xAB0 bytes): +0 TLS pointer, +0x70 stack top, +0x74 stack limit, +0x100 KTHREAD,

@@ -44,10 +44,10 @@ nix-shell --run 'cargo run --release -j 8 --bin iso-extract -- my.iso game/'   #
 /start-recomp
 
 # 3. By hand, the same steps:
-nix-shell --run 'cargo run --release -j 8 --bin recomp-init -- game/'      # writes config/game.toml
+nix-shell --run 'cargo run --release -j 8 --bin recomp-init -- game/'      # writes config/game.toml, names the binary
 nix-shell --run 'cargo run --release -j 8 --bin xrecomp -- config/game.toml' # writes generated/
-nix-shell --run 'cargo build --release -j 8 --bin xrun'
-nix-shell --run 'target/release/xrun game'          # add --headless --seconds 60 --log-dir build/run
+nix-shell --run 'cargo build --release -j 8 --bin <binary>'   # the name recomp-init printed
+nix-shell --run 'target/release/<binary> game'      # add --headless --seconds 60 --log-dir build/run
 ```
 The first goal for a new title is the first presented frame. `docs/roadmap.md` lists the milestones.
 
@@ -59,7 +59,7 @@ The first goal for a new title is the first presented frame. `docs/roadmap.md` l
 | `crates/ppc`, `crates/analyse`, `crates/recomp` | decoder (`xdis`), analysis, recompiler (`xrecomp`) |
 | `crates/xenos` | Xenos shader microcode → WGSL → SPIR-V |
 | `crates/xma` | XMA decoder (LGPL) |
-| `crates/runtime` | `xrun`: kernel, XAM, GPU, audio, input, overlay |
+| `crates/runtime` | the runtime binary (named per game by `recomp-init`, `xrun` until then): kernel, XAM, GPU, audio, input, overlay |
 | `crates/tools` | `xdump`, `recomp-init` |
 | `crates/iso` | `iso-extract` (XDVDFS, pure Rust) |
 | `config/` | `game.toml` (per title), `hooks.toml`, `switch_tables.toml` |
@@ -77,4 +77,4 @@ Xbox 360 is a trademark of Microsoft. This project isn't affiliated with Microso
 
 A fresh checkout builds against `generated/guest-stub`, so `recomp-init` and `iso-extract` work
 before any recompiling; `xrecomp` switches the runtime to the real guest code (`xrecomp --link-stub`
-switches back; see `crates/recomp/README.md`). `xrun` refuses to run on the stub.
+switches back; see `crates/recomp/README.md`). The runtime refuses to run on the stub.

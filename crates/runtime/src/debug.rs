@@ -163,7 +163,7 @@ pub fn report_fault(f: &crate::platform::Fault) {
         f.host,
         f.pc
     );
-    // The pc as an offset in its module, for `llvm-symbolizer --obj=target/release/xrun`
+    // The pc as an offset in its module, for `llvm-symbolizer --obj=target/release/<binary>`
     // (generated code keeps guest registers in locals, so the context, and
     // the back chain below, are only as fresh as the last call or return).
     #[cfg(unix)]

@@ -4,7 +4,7 @@
 #   nix-shell
 #   cargo run --release --bin recomp-init -- game          # config/game.toml
 #   cargo run --release --bin xrecomp -- config/game.toml  # writes generated/
-#   cargo run --release --bin xrun -- game                 # the game
+#   cargo run --release --bin <binary> -- game             # the game (config/game.toml runtime_binary)
 #
 # Rust comes from rustup (rust-toolchain.toml pins the version, ~/.rustup holds
 # it). Clang is the linker driver with lld (.cargo/config.toml). SDL3 and ash

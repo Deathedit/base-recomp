@@ -1,5 +1,5 @@
 //! `RECOMP_DUMP_RESOLVES=dir[:frame]`: a trace of one frame's draws and
-//! resolves (render targets, textures, constants) in `xrun.log`, and the
+//! resolves (render targets, textures, constants) in `<binary>.log`, and the
 //! source region of every resolve in that frame written to `dir` as a PFM
 //! (float RGB, values as the render target holds them) plus a PPM (clamped
 //! to 0..1). Debug only: each dump waits for the GPU.

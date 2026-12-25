@@ -26,7 +26,7 @@ title, so for a new title the job is to verify it and fill the gaps.
 - [ ] R3 sync (dispatcher, events, semaphores, mutants, timers, critical sections)
 - [ ] R4 VFS (`game:`, `d:`, `cache:`, content mounts)
 - [ ] R5 PM4 command processor + swapchain
-- [ ] `xrun --dump-imports`: every import bound; stubs listed in the notes
+- [ ] `<binary> --dump-imports`: every import bound; stubs listed in the notes
 
 ## 3. Integration
 - [ ] I1 CRT init runs, `main` reached (threads created, files opened: list the boot file order)

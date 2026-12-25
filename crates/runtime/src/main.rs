@@ -1,11 +1,12 @@
-//! `xrun [GAME_DIR] [options]`: runs the recompiled game (GAME_DIR default `game`).
+//! `<binary> [GAME_DIR] [options]`: runs the recompiled game (GAME_DIR default `game`).
+//! The binary is `xrun` until `recomp-init` names it (`[title] runtime_binary`).
 //!
 //!   --headless             no window (the GPU front end still runs)
 //!   --seconds N            stop after N seconds and dump every guest thread
 //!   --trace-imports        log every import call and result
 //!   --break-import NAME    log a back chain (and stop in a debugger) at NAME (repeatable)
 //!   --dump-imports         list the import bindings and exit
-//!   --log-dir DIR          where xrun.log and files.log go (default .)
+//!   --log-dir DIR          where <binary>.log and files.log go (default .)
 //!   --config FILE          the game config (default $RECOMP_CONFIG, else config/game.toml)
 //!   --user DIR             writable storage for cache:/hdd: (default ./user)
 //!   --symbols FILE         guest symbol names (default generated/symbols.tsv)
@@ -89,7 +90,7 @@ fn main() {
         Ok(a) => a,
         Err(e) => {
             if !e.is_empty() {
-                eprintln!("xrun: {e}");
+                eprintln!("{}: {e}", log::binary_name());
             }
             eprintln!("{}", include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//! ").trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
             std::process::exit(2);
@@ -97,17 +98,25 @@ fn main() {
     };
     let _ = std::fs::create_dir_all(&args.log_dir);
     if let Err(e) = log::init(&args.log_dir, args.quiet) {
-        eprintln!("xrun: can't open the logs in {}: {e:#}", args.log_dir.display());
+        eprintln!("{}: can't open the logs in {}: {e:#}", log::binary_name(), args.log_dir.display());
         std::process::exit(1);
     }
     tracing::info!(
-        "[xrun] recomp-runtime {}, git {}; command line: {}",
+        "[runtime] {} (recomp-runtime {}), git {}; command line: {}",
+        log::binary_name(),
         env!("CARGO_PKG_VERSION"),
         env!("RECOMP_GIT_HASH"),
         std::env::args().collect::<Vec<_>>().join(" ")
     );
     let cfg = recomp_runtime::config::init(args.config.as_deref());
-    tracing::info!("[xrun] started at {} (FILETIME), pid {}", platform::system_time(), std::process::id());
+    tracing::info!("[runtime] started at {} (FILETIME), pid {}", platform::system_time(), std::process::id());
+    if cfg.title.runtime_binary != log::binary_name() {
+        tracing::warn!(
+            "[runtime] this binary is {}, the config's runtime_binary {}: rename with `recomp-init --set-binary NAME`",
+            log::binary_name(),
+            cfg.title.runtime_binary
+        );
+    }
 
     if let Err(e) = memory::init() {
         tracing::error!("[memory] {e:#}");
@@ -142,9 +151,9 @@ fn main() {
     platform::install_fault_handler(debug::report_fault);
     thread::FATAL_PANICS.store(true, Ordering::Relaxed);
     if guest::IS_STUB && std::env::var_os("RECOMP_ALLOW_STUB").is_none() {
-        let msg = "xrun is linked against generated/guest-stub, not the game's code: run xrecomp, then rebuild (see crates/recomp/README.md)";
+        let msg = "this binary is linked against generated/guest-stub, not the game's code: run xrecomp, then rebuild (see crates/recomp/README.md)";
         tracing::error!("[loader] {msg}");
-        eprintln!("xrun: {msg}");
+        eprintln!("{}: {msg}", log::binary_name());
         log::flush();
         std::process::exit(1);
     }
@@ -176,14 +185,14 @@ fn main() {
     let outcome = recomp_runtime::main_loop(&rx, deadline, args.headless);
     match outcome {
         recomp_runtime::Outcome::EntryReturned(code) => {
-            tracing::info!("[xrun] entry returned with r3 = {code:#x}");
+            tracing::info!("[runtime] entry returned with r3 = {code:#x}");
         }
         recomp_runtime::Outcome::TimeUp => {
-            tracing::info!("[xrun] --seconds elapsed");
+            tracing::info!("[runtime] --seconds elapsed");
             debug::dump_threads("--seconds");
         }
         recomp_runtime::Outcome::WindowClosed => {
-            tracing::info!("[xrun] window closed");
+            tracing::info!("[runtime] window closed");
             debug::dump_threads("window closed");
         }
     }

@@ -54,7 +54,7 @@ A brief is the only context the subagent gets. Include:
 After each stream:
 1. `git merge --no-ff <stream>` on main; resolve conflicts in shared files.
 2. Regenerate if the recompiler or hooks changed, then build:
-   `nix-shell --run 'cargo build --release -j 8 --bin xrun'`.
+   `nix-shell --run 'cargo build --release -j 8 --bin <binary>'`.
 3. Run the tests (`nix-shell --run 'cargo test -j 8'` runs the default members, `crates/*`). With
    `RECOMP_XEX=game/default.xex`, the tests that need the real XEX run too. Run twice: flaky tests
    are usually real memory bugs (see pitfalls).
@@ -67,14 +67,14 @@ After each stream:
 ## Runs
 ```sh
 nix-shell --run 'cargo run --release -j 8 --bin xrecomp -- config/game.toml'   # → generated/
-nix-shell --run 'cargo build --release -j 8 --bin xrun'
-nix-shell --run 'target/release/xrun game --headless --seconds 60 --log-dir build/run1 --user build/user1'
+nix-shell --run 'cargo build --release -j 8 --bin <binary>'   # config/game.toml runtime_binary
+nix-shell --run 'target/release/<binary> game --headless --seconds 60 --log-dir build/run1 --user build/user1'
 ```
-`xrun GAME [--headless] [--seconds N] [--log-dir DIR] [--user DIR] [--trace-imports]
+`<binary> GAME [--headless] [--seconds N] [--log-dir DIR] [--user DIR] [--trace-imports]
 [--break-import NAME]... [--dump-imports] [--symbols generated/symbols.tsv] [--quiet]
 [--autopress] [--record FILE] [--replay FILE]`
 
-- `--log-dir`: the main log (`xrun.log`) and `files.log` (every file the game opens). Use one
+- `--log-dir`: the main log (`<binary>.log`, after the binary) and `files.log` (every file the game opens). Use one
   directory per run under `build/`.
 - `--user`: saves, profile, settings and achievements. Use **a fresh directory per run** so runs
   don't affect each other, or copy a prepared one (e.g. a save made by an earlier run).
@@ -157,7 +157,7 @@ swapchain image (windowed runs, overlay included).
 ### Memory corruption: gdb hardware watchpoints
 When a guest or host value changes and you don't know who wrote it (or a test is flaky):
 ```sh
-nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --headless --seconds 60"'
+nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/<binary> game --headless --seconds 60"'
 (gdb) handle SIGSEGV nostop noprint pass     # the runtime uses faults on purpose (write tracking)
 (gdb) break <a function that runs after the address is allocated>
 (gdb) run
@@ -191,7 +191,7 @@ nix-shell --run 'nix-shell -p gdb --run "gdb --args target/release/xrun game --h
 | `RECOMP_NO_GAME_FIXES` | turn off the title-specific fixes in `crates/runtime/src/game/` |
 | `RECOMP_DEBUG_BCTR=addr` | analysis: trace jump-table detection for one `bctr` |
 
-Also: `RECOMP_CONFIG=path` (or `xrun --config FILE`) picks the game config; `RECOMP_VIDEO_MODE=WxH`
-overrides `[video]`; `RECOMP_ALLOW_STUB=1` lets xrun start on the guest stub (normally it refuses until
+Also: `RECOMP_CONFIG=path` (or `<binary> --config FILE`) picks the game config; `RECOMP_VIDEO_MODE=WxH`
+overrides `[video]`; `RECOMP_ALLOW_STUB=1` lets the runtime start on the guest stub (normally it refuses until
 `xrecomp` has run); `RECOMP_SAMPLE_SKIP=addr,...` skips wait wrappers in `RECOMP_SAMPLE` profiles;
 `XENOS_CORPUS=dir` runs the shader corpus test on a folder of the game's shaders.
